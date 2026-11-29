@@ -45,6 +45,38 @@ python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 
 `MARS_DB_PATH` 在未显式传入目录路径时优先于 JSON 环境配置。目录在启动时只读加载，数据库变更后需重启服务。目录表结构见 `api/db/schema.sql`。实际识别和检测任务由 `MARS_RECOGNITION_DB` 管理。
 
+## MySQL 与 Redis
+
+MySQL 存储滑坡编目、设备会话和识别任务。Redis 缓存类型环形图和纬度分布图，多个 API 进程可复用同一张图。缓存键随编目内容和图表筛选条件变化，15 分钟后过期，Redis 暂时无法连接时由 Python 直接画图。
+
+在仓库根目录打开 PowerShell。首次启动请设置并保留这组本地密码，以便下次复用已有 MySQL 数据卷。命令示例使用字母与数字密码。
+
+```powershell
+$env:MARS_MYSQL_ROOT_PASSWORD = [guid]::NewGuid().ToString('N')
+$env:MARS_MYSQL_PASSWORD = [guid]::NewGuid().ToString('N')
+$env:MARS_REDIS_PASSWORD = [guid]::NewGuid().ToString('N')
+docker compose up -d --wait
+
+$env:MARS_MYSQL_CATALOG_URL = "mysql://mars:$($env:MARS_MYSQL_PASSWORD)@127.0.0.1:3307/mars_catalog"
+$env:MARS_MYSQL_RECOGNITION_URL = "mysql://mars:$($env:MARS_MYSQL_PASSWORD)@127.0.0.1:3307/mars_recognition"
+$env:MARS_REDIS_URL = "redis://:$($env:MARS_REDIS_PASSWORD)@127.0.0.1:6380/0"
+python -m pip install -r api/requirements.txt
+python -m scripts.import_catalog_mysql --input examples/catalog.demo.json
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+替换 `--input` 后的路径可导入经过校验的真实目录 JSON。已有 SQLite 编目可改用 `--sqlite 路径`，导入器读取已有的发布与坐标状态。在同一事务内更新编目，导入成功后重启 API 读取新版本。配置 `MARS_MYSQL_CATALOG_URL` 后，目录和统计使用 MySQL。此前用 `MARS_DB_PATH` 发布图鉴、影像索引或 SHP 关联的实例，可保留该设置为这些资料接口提供数据。
+
+迁移旧识别历史时，先暂停写入旧 SQLite 的 API，再用下列命令复制设备会话与任务到空的 MySQL 识别库。保留旧库文件作为备份。启用识别所需的模型配置见下节。
+
+```powershell
+python -m scripts.migrate_recognition_mysql --sqlite output/runtime/recognition.sqlite3
+```
+
+MySQL 的目录库与识别库使用独立 schema。Compose 示例用于本机联调。已有 MySQL 和 Redis 服务可直接通过上述三个变量连接，URL 中的密码若含保留字符需进行百分号编码。要验证 Redis 是否写入，可先打开目录统计页，再运行 `docker compose exec redis redis-cli --scan --pattern 'mars:catalog-chart:*'`。
+
+识别线程运行中失去 MySQL 连接时会暂停接单，重新获得数据库锁后继续处理排队任务，并重跑刚才中断的任务。在此期间可通过 `/api/capabilities` 查看识别是否可用。
+
 原始真实目录用`--raw`导入，状态固定为`staging`，不能直接作为APP目录发布。必须先核准火星坐标约定，再从经过校验的Catalog契约生成独立正式版本；不要仅手工改状态。当前本机原始PRJ写地球WGS84，与火星资料语义不一致，交接记录已标注。
 
 `api/image_policy.py`提供PNG／JPEG输入检查：8MiB、4096×4096总像素上限、最长边8192像素。分类服务复用此入口，任务协议和预处理见 [识别接口约定](../contracts/recognition.md)。

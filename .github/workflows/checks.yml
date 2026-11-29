@@ -36,3 +36,12 @@ jobs:
       - run: python -m pytest api/tests -q
       - run: python -m pytest data/scripts/test_download.py -q
       - run: python -m unittest discover -s scripts -p test_export_catalog.py
+      - name: Verify MySQL persistence and Redis chart reuse
+        env:
+          MARS_TEST_COMPOSE_STORAGE: '1'
+        run: |
+          export MARS_MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)"
+          export MARS_MYSQL_PASSWORD="$(openssl rand -hex 24)"
+          export MARS_REDIS_PASSWORD="$(openssl rand -hex 24)"
+          docker compose -p mars-storage-ci up -d --wait --wait-timeout 150
+          python -m pytest api/integration/test_compose_storage.py -q

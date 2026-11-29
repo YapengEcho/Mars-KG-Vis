@@ -6,6 +6,7 @@ import AssistantMarkdown from '../components/AssistantMarkdown.vue'
 import ChatModelSettings from '../components/ChatModelSettings.vue'
 import SlideCard from '../components/SlideCard.vue'
 import { isChatWebLink } from '../lib/chatMarkdown'
+import { useChatKeyboardViewport } from '../lib/chatKeyboardViewport'
 import { fetchCapabilities } from '../services/api'
 import type { AgentAction } from '../services/api'
 import { chat } from '../stores/chat'
@@ -13,6 +14,10 @@ const router = useRouter()
 const draft = ref('')
 const agentReady = ref<boolean | null>(null)
 const scrollEl = ref<HTMLElement>()
+const shellEl = ref<HTMLElement>()
+const inputEl = ref<HTMLInputElement>()
+const { keyboardOpen, updateKeyboardViewport, resetKeyboardViewport } =
+  useChatKeyboardViewport(shellEl, inputEl)
 const thread = computed(() => chat.state.thread)
 const busy = computed(() => chat.state.busy)
 const error = computed(() => chat.state.error)
@@ -61,7 +66,7 @@ function statusText() {
 }
 </script>
 <template>
-  <section class="chat-shell">
+  <section ref="shellEl" class="chat-shell" :class="{ 'keyboard-open': keyboardOpen }">
     <div class="chat-top">
       <div class="chat-title">
         <span class="eyebrow">MARS ASSISTANT</span>
@@ -125,10 +130,14 @@ function statusText() {
     <p v-if="error" class="chat-error" role="alert">{{ error }}</p>
     <form class="chat-input" @submit.prevent="send">
       <input
+        ref="inputEl"
         v-model="draft"
         placeholder="问问滑坡目录、统计、类型资料……"
         aria-label="向助手提问"
+        enterkeyhint="send"
         :disabled="busy"
+        @focus="updateKeyboardViewport"
+        @blur="resetKeyboardViewport"
       />
       <button type="submit" class="send-btn" :disabled="!draft.trim() || busy" aria-label="发送">
         <Send :size="17" />
@@ -137,27 +146,55 @@ function statusText() {
   </section>
 </template>
 <style scoped>
+:global(.app-shell:has(.chat-shell)) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: var(--chat-viewport-height, 100dvh);
+  overflow: hidden;
+}
+:global(.app-shell:has(.chat-shell) > :not(#main-content)) {
+  flex-shrink: 0;
+}
+:global(.app-shell:has(.chat-shell) > #main-content) {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding-bottom: 0;
+}
+:global(.app-shell:has(.chat-shell) > .bottom-nav) {
+  position: static;
+  width: 100%;
+  transform: none;
+}
+:global(.app-shell:has(.chat-shell.keyboard-open) > .bottom-nav) {
+  display: none;
+}
 .chat-shell {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 850px;
+  max-width: 920px;
   margin: 0 auto;
-  height: calc(100dvh - 100px - 108px);
-  padding: 22px 6% 0;
+  height: 100%;
+  padding: clamp(12px, 2.5dvh, 28px) var(--gutter) 0;
 }
 .chat-top {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 14px;
-  margin-bottom: 14px;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
+  flex-shrink: 0;
 }
 .chat-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-xs);
   flex-shrink: 0;
+}
+.chat-actions .text-button {
+  min-height: 44px;
 }
 .chat-actions .text-button:disabled {
   color: var(--muted);
@@ -183,10 +220,14 @@ function statusText() {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 4px 2px 12px;
+}
+.chat-thread > * {
+  flex-shrink: 0;
 }
 .bubble {
   max-width: 84%;
@@ -269,40 +310,68 @@ function statusText() {
 }
 .chat-input {
   display: flex;
-  gap: 10px;
+  flex-shrink: 0;
+  gap: var(--space-sm);
   align-items: center;
-  padding-bottom: 12px;
+  padding: var(--space-sm) 0;
+  border-top: 1px solid var(--line);
 }
 .chat-input input {
   flex: 1;
   min-width: 0;
-  height: 46px;
+  height: 48px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 23px;
-  padding: 0 18px;
+  border-radius: 8px;
+  padding: 0 var(--space-md);
   color: var(--text);
-  font-size: 13px;
-  outline: none;
+  font-size: var(--text-md);
 }
 .chat-input input:focus {
   border-color: var(--accent);
 }
 .send-btn {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
   background: var(--accent);
-  color: #091321;
+  color: var(--color-accent-ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 @media (max-width: 600px) {
-  .chat-shell {
-    height: calc(100dvh - 83px - 108px);
-    padding: 16px 22px 0;
+  .chat-input {
+    gap: var(--space-xs);
+    padding-block: var(--space-xs);
+  }
+  .chat-input input {
+    padding-inline: var(--space-sm);
+  }
+  .bubble {
+    max-width: 94%;
+  }
+}
+@media (max-width: 360px) {
+  .chat-top {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .chat-actions {
+    margin-inline-start: auto;
+  }
+}
+.keyboard-open .chat-input {
+  padding-bottom: max(var(--space-xs), var(--safe-bottom));
+}
+.chat-actions :deep(.model-settings) {
+  margin: auto;
+  max-width: calc(100% - 32px);
+}
+@media (max-width: 360px) {
+  .chat-actions :deep(.model-settings) {
+    padding: var(--space-md);
   }
 }
 </style>
