@@ -25,3 +25,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Mars globe texture
+
+Solar System Scope supplies the 2K Mars surface map under CC BY 4.0. The globe uses a WebP encoding of the same map and keeps the original JPEG as a fallback. [Original texture](https://www.solarsystemscope.com/textures/) · [License](https://creativecommons.org/licenses/by/4.0/)

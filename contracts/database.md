@@ -1,4 +1,8 @@
-# SQLite结构与交接
+# 数据库存储与交接
+
+API 可在 MySQL 中读取编目并保存设备会话、识别任务。Redis 复用类型和纬度图的 PNG，按编目内容及筛选条件区分缓存，过期时间为 15 分钟。使用 JSON 编目和 SQLite 任务库的本地运行方式仍可用。[配置、导入和迁移步骤](../api/README.md#mysql-与-redis)
+
+## SQLite 结构和历史导入记录
 
 版本1，结构源文件为`api/db/schema.sql`，导入入口为`scripts/import_catalog_sqlite.py`。使用Python标准库sqlite3，无需独立数据库服务器。
 

@@ -30,6 +30,8 @@
 
 移动端使用 Vue 3、TypeScript、Vite、Three.js 和 Capacitor；API 使用 FastAPI。
 
+后端支持将滑坡编目和识别历史存入 MySQL，由 Redis 缓存 Python 生成的统计图。启动及迁移步骤见 [MySQL 与 Redis](api/README.md#mysql-与-redis)。
+
 ## 数据采集和转换
 
 在仓库根目录运行以下命令，依次定位 GeoMars 首页、地图脚本和编目资源，再将 493 号记录导出为 CSV 和 JSON。

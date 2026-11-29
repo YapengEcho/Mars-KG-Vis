@@ -37,6 +37,10 @@ class WorkerLock:
             raise RuntimeError('Recognition database already has a worker; use one API process.') from error
         self.stream = stream
 
+    def check(self):
+        if self.stream is None:
+            raise RuntimeError('The SQLite worker lock has not been acquired.')
+
     def release(self):
         if self.stream is not None:
             self.stream.close()  # OS releases the advisory lock even after process termination.
@@ -44,11 +48,11 @@ class WorkerLock:
 
 
 class RecognitionWorker:
-    def __init__(self, store, model, detector=None, *, binary_screen=None):
+    def __init__(self, store, model, detector=None, *, binary_screen=None, worker_lock=None):
         self.store, self.model = store, model
         self.detector = detector
         self.binary_screen = binary_screen
-        self.lock = WorkerLock(store.path)
+        self.lock = worker_lock if worker_lock is not None else WorkerLock(store.path)
         self.stop = threading.Event()
         self.wake = threading.Event()
         self.thread = None
@@ -94,6 +98,7 @@ class RecognitionWorker:
     def run(self):
         try:
             while not self.stop.is_set():
+                self.lock.check()
                 row = self.store.claim()
                 if row is None:
                     self.wake.wait(.25)
@@ -114,8 +119,10 @@ class RecognitionWorker:
                 except Exception:
                     # Do not send exception text, filesystem paths or submitted image data to clients.
                     logger.warning('Inference failed for task %s', row['id'])
+                    self.lock.check()
                     self.store.finish(row['id'], error='INFERENCE_FAILED')
                 else:
+                    self.lock.check()
                     self.store.finish(row['id'], result=result, screening=screening)
         except Exception:
             logger.exception('Recognition worker stopped; restart the API to recover pending jobs.')

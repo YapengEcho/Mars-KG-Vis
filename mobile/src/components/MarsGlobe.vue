@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import realTextureUrl from '../assets/mars.webp'
 import {
   formatMarsCoordinate,
   isMarsCoordinate,
@@ -63,7 +64,7 @@ const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2()
 const trackedTextures: THREE.Texture[] = []
 let surfaceMaterial: THREE.MeshStandardMaterial | undefined
-const realTextureUrl = `${import.meta.env.BASE_URL}textures/mars.jpg`
+const legacyTextureUrl = `${import.meta.env.BASE_URL}textures/mars.jpg`
 
 // An original procedural illustration, without geographic imagery or elevation claims.
 function makeIllustrativeTexture(): THREE.CanvasTexture {
@@ -234,29 +235,30 @@ function addGlobe(): void {
 // canvas texture stays as the fallback so the globe still renders offline.
 // Base map: Solar System Scope "2k_mars.jpg" (CC BY 4.0), 2048 x 1024.
 function loadRealTexture(): void {
-  new THREE.TextureLoader().load(
-    realTextureUrl,
-    (texture) => {
-      texture.colorSpace = THREE.SRGBColorSpace
-      texture.wrapS = THREE.RepeatWrapping
-      // SphereGeometry's u=0.25 line faces longitude zero; shift the standard
-      // equirectangular map (u=0 at 180°W) so east-positive longitudes align.
-      texture.offset.x = 0.25
-      texture.anisotropy = Math.min(8, renderer?.capabilities.getMaxAnisotropy() ?? 1)
-      trackedTextures.push(texture)
-      if (surfaceMaterial) {
-        surfaceMaterial.map = texture
-        surfaceMaterial.bumpMap = null
-        surfaceMaterial.needsUpdate = true
-      }
-      emit('basemap', 'ready')
-    },
-    undefined,
-    () => {
-      // Keep the illustrative fallback when the base map cannot be fetched.
-      emit('basemap', 'fallback')
-    },
-  )
+  const loader = new THREE.TextureLoader()
+  function showTexture(texture: THREE.Texture): void {
+    if (!surfaceMaterial || failed.value) {
+      texture.dispose()
+      return
+    }
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.wrapS = THREE.RepeatWrapping
+    // SphereGeometry's u=0.25 line faces longitude zero; shift the standard
+    // equirectangular map (u=0 at 180°W) so east-positive longitudes align.
+    texture.offset.x = 0.25
+    texture.anisotropy = Math.min(8, renderer?.capabilities.getMaxAnisotropy() ?? 1)
+    trackedTextures.push(texture)
+    surfaceMaterial.map = texture
+    surfaceMaterial.bumpMap = null
+    surfaceMaterial.needsUpdate = true
+    emit('basemap', 'ready')
+  }
+  loader.load(realTextureUrl, showTexture, undefined, () => {
+    if (!surfaceMaterial || failed.value) return
+    loader.load(legacyTextureUrl, showTexture, undefined, () => {
+      if (surfaceMaterial && !failed.value) emit('basemap', 'fallback')
+    })
+  })
 }
 
 function disposeMesh(mesh: THREE.Mesh): void {
@@ -561,6 +563,7 @@ watch(
 watch(() => [props.geometry, props.showGeometry], rebuildBoundary, { deep: true })
 
 onBeforeUnmount(() => {
+  surfaceMaterial = undefined
   cancelAnimationFrame(frame)
   resizeObserver?.disconnect()
   intersectionObserver?.disconnect()
