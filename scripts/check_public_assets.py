@@ -69,7 +69,13 @@ def check_images(tracked):
     published={p for p in tracked if p.startswith('mobile/public/samples/')}
     assert published==allowed,'Unapproved or missing sample images'
     images={p for p in tracked if Path(p).suffix.lower() in {'.png','.jpg','.jpeg','.webp','.gif','.bmp'}}
-    assert images==allowed|{'mobile/public/textures/mars.jpg'},'Unexpected image outside the approved release set'
+    basemaps = {
+        'mobile/public/textures/mars.jpg': '2d187f3e77a98eaa8cea5f4cc722f633c122ef170b9e94ace6b5fb6cbc3f8e01',
+        'mobile/src/assets/mars.webp': '5ce94d86cf449442f6ddd0ea173483c8fa173ed35183fe7881b87ab1920621a2',
+    }
+    assert images == allowed | set(basemaps), 'Unexpected image outside the approved release set'
+    for relative, digest in basemaps.items():
+        assert hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() == digest, 'Unexpected globe texture'
 
 
 def main():

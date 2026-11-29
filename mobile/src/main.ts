@@ -1,7 +1,6 @@
 import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
-import ExploreView from './views/ExploreView.vue'
 import './tokens.css'
 import './base.css'
 import './styles.css'
@@ -10,7 +9,7 @@ import './experience.css'
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
-    { path: '/', component: ExploreView },
+    { path: '/', component: () => import('./views/ExploreView.vue') },
     { path: '/statistics', component: () => import('./views/CatalogStatisticsView.vue') },
     { path: '/atlas', component: () => import('./views/AtlasView.vue') },
     { path: '/atlas/compare', component: () => import('./views/AtlasCompareView.vue') },

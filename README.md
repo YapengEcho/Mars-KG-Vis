@@ -6,16 +6,17 @@
 
 仓库另保留滑坡检测与四分类的[模型研究代码及结果说明](docs/research/README.md)，包括人工修框、数据导出、训练对照与联合评估。配置本机模型服务后，客户端可提交单滑坡图片、查询四类分数和回看识别记录；权重单独交接。
 
-组内计划：[分工与八周计划](分工.md)，包含当前进度、每位成员的本周交付及后续安排。
+组员可以在[第 7、8 周验收计划](docs/week7/README.md)查看在审 PR、负责人和真机联调顺序。此前的安排见[分工记录](分工.md)。
 
 ## 当前功能
 
 - 火星球旋转、缩放、点位选择与定位；配置底图后使用经核对的全球影像，加载失败时退回示意纹理或坐标示意。
+- 定位一处滑坡后，用滚轮、双指或地图上的「＋」放大，即可在原球面查看该处的黑白 CTX 轨道影像。「查看 CTX 影像」可直接进入近景，「复位火星球」可回到全球视野。影像按视野在线读取，拼接图覆盖南北纬 88° 之间，局部有空缺。[Murray Lab 数据说明](https://murray-lab.caltech.edu/CTX/)
 - 详情影像可缩放、拖动与复位（滚轮、双指、双击、按钮）。
 - 已有边界几何按需从现有几何接口加载，可在地图上显示或隐藏；坐标系未确认或记录无几何时明确说明原因。
 - 按坐标定位：输入经纬度旋转火星，500 km 内有记录时同时选中该记录。
 - 点位定位与列表联动，自动翻到对应页并高亮指定记录。相距不足 1.5° 的密集点位可依次切换。
-- 按编号、名称和说明查询，支持类别筛选和翻页。统计页可显示后端用 Matplotlib 绘制的环形图与纬度柱形图，本地目录也支持统计和筛选。
+- 按编号、名称和说明查询，支持类别筛选和翻页。统计页包含类型环形图、纬度柱形图、经纬网格和面积累计曲线。前两张支持 Python Matplotlib 绘图，后两张可点选网格或拖动面积阈值。
 - 真实目录与示例数据在页面分开标识；`#/?focus=<记录id或原始编号>` 可直接定位点位。
 - SL、SP、FL、CL 四类目录与案例入口。
 - 本机收藏与回访，收藏按最近顺序排列；失效收藏可一键清理。
@@ -29,6 +30,8 @@
 ## 技术栈
 
 移动端使用 Vue 3、TypeScript、Vite、Three.js 和 Capacitor；API 使用 FastAPI。
+
+后端支持将滑坡编目和识别历史存入 MySQL，由 Redis 缓存 Python 生成的统计图。启动及迁移步骤见 [MySQL 与 Redis](api/README.md#mysql-与-redis)。
 
 ## 数据采集和转换
 
@@ -110,7 +113,7 @@ cd android
 ./gradlew assembleDebug
 ```
 
-Windows使用 `gradlew.bat assembleDebug`。输出位于 `app/build/outputs/apk/debug/`。
+Windows使用 `gradlew.bat assembleDebug`。输出位于 `app/build/outputs/apk/debug/`。调试包允许通过 HTTP 连接局域网联调服务；release 构建仍只允许 HTTPS。
 
 也可在 GitHub Actions 中手动运行 `Android debug build`，完成后下载 `mars-atlas-debug` 安装包。CI 默认使用线上项目 API。部署到其他地址时，在仓库的 Actions 变量 `MARS_ANDROID_API_BASE_URL` 设置 HTTPS 服务地址，重新构建后应用。后端的 `MARS_CORS_ORIGINS` 需包含 Android WebView 来源 `https://localhost`，反向代理需将 `OPTIONS` 请求转给 API。
 

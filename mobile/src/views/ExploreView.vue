@@ -15,6 +15,7 @@ import {
 } from '@lucide/vue'
 import { useRoute } from 'vue-router'
 import MarsGlobe from '../components/MarsGlobe.vue'
+import type { CtxState } from '../lib/ctxSurface'
 import { atlas } from '../stores/atlas'
 import { filterSlides, findSlide, nearestSlide, neighborsOf } from '../lib/catalog'
 import { parseSlideGeometry, type Ring } from '../lib/geometry'
@@ -37,6 +38,14 @@ const focusedId = ref('')
 const focusNote = ref('')
 const requestedPage = ref(0)
 const basemap = ref<'loading' | 'ready' | 'fallback'>('loading')
+const imagery = ref<CtxState>('off')
+const imageryNotes: Record<Exclude<CtxState, 'off'>, string> = {
+  loading: '正在加载 CTX 影像…',
+  ready: 'CTX 轨道影像',
+  partial: '部分 CTX 影像暂未载入',
+  unavailable: 'CTX 影像暂未载入，显示全球底图',
+  outside: '此处超出 CTX 拼接图覆盖范围',
+}
 const showGeometry = ref(true)
 const coordinateOpen = ref(false)
 const longitudeInput = ref('')
@@ -246,9 +255,9 @@ async function locateCoordinate() {
         <RouterLink class="secondary-button" to="/statistics">目录统计</RouterLink>
       </div>
     </div>
-    <div ref="mapStage" class="globe-stage">
+    <div ref="mapStage" class="globe-stage" :class="{ 'has-ctx': imagery !== 'off' }">
       <div class="globe-topline">
-        <span>{{ type ? typeInfo[type].name : '全球视野' }}</span>
+        <span>{{ type ? typeInfo[type].name : imagery === 'off' ? '全球视野' : '局部视野' }}</span>
         <span v-if="atlas.state.catalog.mode === 'demo'">演示数据</span>
       </div>
       <MarsGlobe
@@ -259,6 +268,7 @@ async function locateCoordinate() {
         :show-geometry="showGeometry"
         @select="select"
         @basemap="basemap = $event"
+        @imagery="imagery = $event"
       />
       <div class="globe-tools">
         <button class="icon-button" aria-label="放大火星球" @click="globe?.zoomIn()">
@@ -319,8 +329,36 @@ async function locateCoordinate() {
         <button type="submit" class="secondary-button">定位</button>
         <p v-if="coordinateNote" class="coordinate-note" role="status">{{ coordinateNote }}</p>
       </form>
-      <div class="globe-footer">
-        <span>{{ basemapNote }}</span>
+      <div class="globe-footer" :class="{ 'shows-ctx': imagery !== 'off' }" :data-imagery="imagery">
+        <template v-if="imagery === 'off'">
+          <span>{{ basemapNote }}</span>
+          <button
+            v-if="globe?.supportsImagery"
+            type="button"
+            class="ctx-action"
+            @click="globe?.showImagery()"
+          >
+            查看 CTX 影像
+          </button>
+        </template>
+        <template v-else>
+          <span role="status">{{ imageryNotes[imagery] }}</span>
+          <button
+            v-if="imagery === 'partial' || imagery === 'unavailable'"
+            type="button"
+            class="ctx-action"
+            @click="globe?.retryImagery()"
+          >
+            重试
+          </button>
+          <a
+            class="ctx-credit"
+            href="https://murray-lab.caltech.edu/CTX/"
+            target="_blank"
+            rel="noopener noreferrer"
+            >NASA/JPL/MSSS · Caltech Murray Lab · Esri</a
+          >
+        </template>
       </div>
     </div>
     <section class="catalog-panel" aria-labelledby="explore-catalog-title">
@@ -455,6 +493,45 @@ async function locateCoordinate() {
 </template>
 
 <style scoped>
+.has-ctx .globe-topline span,
+.has-ctx :deep(.globe-coordinate) {
+  background: rgb(15 13 11 / 84%);
+  color: #f8f3eb;
+  border-radius: var(--radius-control);
+  padding: 3px 7px;
+}
+.globe-footer {
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.globe-footer.shows-ctx {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 8px;
+  background: rgb(15 13 11 / 88%);
+  color: #f8f3eb;
+  border-radius: var(--radius-control);
+}
+.ctx-action,
+.ctx-credit {
+  pointer-events: auto;
+}
+.ctx-action {
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.ctx-credit {
+  color: inherit;
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .explore-actions {
   display: inline-flex;
   align-items: center;

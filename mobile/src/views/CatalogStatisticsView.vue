@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
+import CatalogInsightCharts from '../components/CatalogInsightCharts.vue'
 import { apiBase } from '../services/api'
 import { atlas, byType } from '../stores/atlas'
 import { slideTypes, typeInfo, type SlideType } from '../types'
@@ -255,6 +256,7 @@ function selectSector(event: MouseEvent) {
         </div>
       </section>
     </div>
+    <CatalogInsightCharts :records="current" :type="type" />
   </section>
 </template>
 
