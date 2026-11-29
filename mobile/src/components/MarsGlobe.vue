@@ -3,7 +3,17 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import realTextureUrl from '../assets/mars.webp'
+import { CtxSurface, type CtxState } from '../lib/ctxSurface'
 import {
+  CTX_START_DISTANCE,
+  GLOBE_FOV,
+  GLOBE_RADIUS,
+  globeView,
+  nativeZoomDistance,
+  tilesInView,
+} from '../lib/ctxTiles'
+import {
+  cartesianToLonLat,
   formatMarsCoordinate,
   isMarsCoordinate,
   lonLatToCartesian,
@@ -32,13 +42,16 @@ const props = withDefaults(
 const emit = defineEmits<{
   select: [id: string]
   basemap: [state: 'loading' | 'ready' | 'fallback']
+  imagery: [state: CtxState]
 }>()
 const host = ref<HTMLDivElement | null>(null)
 const failed = ref(false)
 const ready = ref(false)
 const usablePoints = computed(() => props.points.filter(isMarsCoordinate))
 const selected = computed(() => usablePoints.value.find((point) => point.id === props.selectedId))
-const radius = 2
+const radius = GLOBE_RADIUS
+const overviewPosition = new THREE.Vector3(0, 0.65, 6.7)
+const overviewAltitude = overviewPosition.length() - radius
 
 function colorForType(type: string): string {
   return type in typeInfo ? typeInfo[type as SlideType].color : '#e5bd8e'
@@ -47,8 +60,18 @@ function colorForType(type: string): string {
 let renderer: THREE.WebGLRenderer | undefined
 let scene: THREE.Scene | undefined
 let camera: THREE.PerspectiveCamera | undefined
+let renderCamera: THREE.PerspectiveCamera | undefined
+let ctxLayer: CtxSurface | undefined
+let viewWidth = 0
+let viewHeight = 0
+let nextTileCheck = 0
+let lastTileDistance = -1
+const lastTileDirection = new THREE.Vector3()
+const viewDirection = new THREE.Vector3()
 let controls: OrbitControls | undefined
 let markers: THREE.InstancedMesh | undefined
+let markerDirections: THREE.Vector3[] = []
+let markerScale = 1
 let selectedRing: THREE.Mesh | undefined
 let selectionDot: THREE.Mesh | undefined
 let boundaryLines: THREE.LineSegments | undefined
@@ -59,7 +82,8 @@ let frame = 0
 let inView = true
 let reducedMotion = false
 let pointerStart: { x: number; y: number } | undefined
-let focusAnimation: { start: THREE.Vector3; end: THREE.Vector3; began: number } | undefined
+let focusAnimation: { start: THREE.Vector3; turn: THREE.Quaternion; began: number } | undefined
+const focusRotation = new THREE.Quaternion()
 const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2()
 const trackedTextures: THREE.Texture[] = []
@@ -276,38 +300,53 @@ function rebuildMarkers(): void {
     markers = undefined
   }
   const points = usablePoints.value
+  markerDirections = points.map(
+    (point) => new THREE.Vector3(...lonLatToCartesian(point.longitude, point.latitude)),
+  )
   if (points.length) {
     markers = new THREE.InstancedMesh(
       new THREE.SphereGeometry(0.018, 8, 6),
       new THREE.MeshBasicMaterial({ color: '#ffffff' }),
       points.length,
     )
-    const matrix = new THREE.Matrix4()
     points.forEach((point, index) => {
-      matrix.makeTranslation(...lonLatToCartesian(point.longitude, point.latitude, radius + 0.018))
-      markers!.setMatrixAt(index, matrix)
       markers!.setColorAt(index, new THREE.Color(colorForType(point.type)))
     })
-    markers.instanceMatrix.needsUpdate = true
+    placeMarkers(markerScale)
     if (markers.instanceColor) markers.instanceColor.needsUpdate = true
-    markers.computeBoundingSphere()
     scene.add(markers)
   }
   updateSelection(false)
 }
 
+function placeMarkers(scale: number): void {
+  markerScale = scale
+  if (!markers) return
+  const matrix = new THREE.Matrix4().makeScale(scale, scale, scale)
+  const height = radius + 0.001 + 0.018 * scale
+  markerDirections.forEach((normal, index) => {
+    matrix.setPosition(normal.x * height, normal.y * height, normal.z * height)
+    markers!.setMatrixAt(index, matrix)
+  })
+  markers.instanceMatrix.needsUpdate = true
+  markers.computeBoundingSphere()
+}
+
 function flyTo(longitude: number, latitude: number): void {
   if (!camera) return
-  const direction = new THREE.Vector3(...lonLatToCartesian(longitude, latitude))
-  const end = direction.multiplyScalar(camera.position.length())
-  // Exact poles make a Y-up camera singular; keep a small stable offset.
-  if (Math.abs(latitude) > 89.5) end.z = 0.035
+  const direction = new THREE.Vector3(
+    ...lonLatToCartesian(longitude, THREE.MathUtils.clamp(latitude, -89.9999, 89.9999)),
+  )
   if (reducedMotion) {
-    camera.position.copy(end)
+    camera.position.copy(direction.multiplyScalar(camera.position.length()))
     controls?.update()
     focusAnimation = undefined
   } else {
-    focusAnimation = { start: camera.position.clone(), end, began: performance.now() }
+    const turn = new THREE.Quaternion().setFromUnitVectors(
+      camera.position.clone().normalize(),
+      direction,
+    )
+    focusAnimation = { start: camera.position.clone(), turn, began: performance.now() }
   }
 }
 
@@ -356,8 +395,10 @@ function updateSelection(shouldFocus = true): void {
   selectedRing.visible = selectionDot.visible = Boolean(point)
   if (!point) return
   const position = new THREE.Vector3(
-    ...lonLatToCartesian(point.longitude, point.latitude, radius + 0.035),
+    ...lonLatToCartesian(point.longitude, point.latitude, radius + 0.001 + 0.035 * markerScale),
   )
+  selectedRing.scale.setScalar(markerScale)
+  selectionDot.scale.setScalar(markerScale)
   selectedRing.position.copy(position)
   selectedRing.quaternion.setFromUnitVectors(
     new THREE.Vector3(0, 0, 1),
@@ -381,20 +422,45 @@ function zoom(factor: number): void {
 }
 
 function zoomIn(): void {
-  zoom(0.84)
+  zoom(camera && camera.position.length() <= CTX_START_DISTANCE ? 0.6 : 0.84)
 }
 function zoomOut(): void {
-  zoom(1.19)
+  zoom(camera && camera.position.length() < CTX_START_DISTANCE ? 1 / 0.6 : 1 / 0.84)
+}
+function showImagery(): void {
+  if (!camera || !controls || failed.value) return
+  focusAnimation = undefined
+  if (selected.value) {
+    const { longitude, latitude } = selected.value
+    camera.position.set(
+      ...lonLatToCartesian(longitude, THREE.MathUtils.clamp(latitude, -89.9999, 89.9999)),
+    )
+  }
+  camera.position.setLength(Math.max(controls.minDistance, 0.032))
+  controls.update()
+}
+function retryImagery(): void {
+  ctxLayer?.retry()
 }
 function resetView(): void {
   if (!camera) return
   focusAnimation = undefined
-  camera.position.set(0, 0.65, 6.7)
+  camera.position.copy(overviewPosition)
   controls?.target.set(0, 0, 0)
   controls?.update()
 }
 
-defineExpose({ zoomIn, zoomOut, resetView, focusPoint, focusCoordinate })
+const supportsImagery = computed(() => ready.value && !failed.value)
+defineExpose({
+  zoomIn,
+  zoomOut,
+  resetView,
+  focusPoint,
+  focusCoordinate,
+  showImagery,
+  retryImagery,
+  supportsImagery,
+})
 
 function onKeydown(event: KeyboardEvent): void {
   if (!camera) return
@@ -404,10 +470,11 @@ function onKeydown(event: KeyboardEvent): void {
   else if (event.key.startsWith('Arrow')) {
     focusAnimation = undefined
     const spherical = new THREE.Spherical().setFromVector3(camera.position)
-    if (event.key === 'ArrowLeft') spherical.theta -= 0.12
-    else if (event.key === 'ArrowRight') spherical.theta += 0.12
-    else if (event.key === 'ArrowUp') spherical.phi -= 0.12
-    else if (event.key === 'ArrowDown') spherical.phi += 0.12
+    const step = 0.12 * globeView(spherical.radius).scale
+    if (event.key === 'ArrowLeft') spherical.theta -= step
+    else if (event.key === 'ArrowRight') spherical.theta += step
+    else if (event.key === 'ArrowUp') spherical.phi -= step
+    else if (event.key === 'ArrowDown') spherical.phi += step
     spherical.makeSafe()
     camera.position.setFromSpherical(spherical)
     controls?.update()
@@ -421,7 +488,7 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
-  if (!pointerStart || !renderer || !camera || !markers) return
+  if (!pointerStart || !renderer || !renderCamera || !markers) return
   const distance = Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y)
   pointerStart = undefined
   if (distance > 7) return
@@ -430,43 +497,85 @@ function onPointerUp(event: PointerEvent): void {
     ((event.clientX - rectangle.left) / rectangle.width) * 2 - 1,
     (-(event.clientY - rectangle.top) / rectangle.height) * 2 + 1,
   )
-  raycaster.setFromCamera(pointer, camera)
+  raycaster.setFromCamera(pointer, renderCamera)
   const intersection = raycaster.intersectObject(markers)[0]
   if (!intersection || intersection.instanceId === undefined) return
   const point = usablePoints.value[intersection.instanceId]
   if (!point) return
   // Raycast the surface too: markers on the hidden hemisphere must not be clickable.
   const markerPosition = new THREE.Vector3(...lonLatToCartesian(point.longitude, point.latitude))
-  if (markerPosition.dot(camera.position.clone().normalize()) < radius / camera.position.length())
+  if (
+    markerPosition.dot(renderCamera.position.clone().normalize()) <
+    radius / renderCamera.position.length()
+  )
     return
   emit('select', point.id)
 }
 
 function resize(): void {
-  if (!host.value || !renderer || !camera) return
+  if (!host.value || !renderer || !camera || !renderCamera || !controls) return
   const width = host.value.clientWidth
   const height = host.value.clientHeight
   if (!width || !height) return
+  viewWidth = width
+  viewHeight = height
+  lastTileDistance = -1
+  controls.minDistance = nativeZoomDistance(height)
   camera.aspect = width / height
+  renderCamera.aspect = camera.aspect
+  renderCamera.updateProjectionMatrix()
   camera.updateProjectionMatrix()
   renderer.setSize(width, height, false)
 }
 
+function updateGlobeView(now: number): void {
+  if (!camera || !renderCamera || !controls) return
+  const distance = camera.position.length()
+  const view = globeView(distance)
+  renderCamera.position.copy(camera.position).setLength(view.distance)
+  renderCamera.quaternion.copy(camera.quaternion)
+  if (Math.abs(renderCamera.fov - view.fov) > 1e-8) {
+    renderCamera.fov = view.fov
+    renderCamera.updateProjectionMatrix()
+  }
+  controls.rotateSpeed = 0.6 * view.scale
+  // Keep the selected point legible without covering the landslide beneath it.
+  const targetMarkerScale = Math.min(1, (view.scale * (view.distance - radius)) / overviewAltitude)
+  if (Math.abs(targetMarkerScale - markerScale) > markerScale * 0.025) {
+    placeMarkers(targetMarkerScale)
+    updateSelection(false)
+  }
+  if (focusAnimation || now < nextTileCheck) return
+  nextTileCheck = now + 130
+  viewDirection.copy(camera.position).normalize()
+  if (
+    Math.abs(distance - lastTileDistance) < distance * 0.00001 &&
+    viewDirection.distanceToSquared(lastTileDirection) < (view.scale * 0.00001) ** 2
+  )
+    return
+  lastTileDistance = distance
+  lastTileDirection.copy(viewDirection)
+  const center = cartesianToLonLat(viewDirection.x, viewDirection.y, viewDirection.z)
+  ctxLayer?.update(
+    distance <= CTX_START_DISTANCE,
+    tilesInView(center, distance, viewWidth, viewHeight),
+  )
+}
+
 function animate(now: number): void {
   frame = 0
-  if (!renderer || !scene || !camera || !inView || document.hidden || failed.value) return
+  if (!renderer || !scene || !camera || !renderCamera || !inView || document.hidden || failed.value)
+    return
   if (focusAnimation) {
     const progress = Math.min(1, (now - focusAnimation.began) / 550)
     const eased = 1 - Math.pow(1 - progress, 3)
-    const distance = focusAnimation.start.length()
-    // Blend directions without letting the camera pass through the planet.
-    camera.position.copy(focusAnimation.start).lerp(focusAnimation.end, eased)
-    if (camera.position.lengthSq() < 0.01) camera.position.copy(focusAnimation.end)
-    camera.position.setLength(distance)
+    focusRotation.identity().slerp(focusAnimation.turn, eased)
+    camera.position.copy(focusAnimation.start).applyQuaternion(focusRotation)
     if (progress === 1) focusAnimation = undefined
   }
   controls?.update()
-  renderer.render(scene, camera)
+  updateGlobeView(now)
+  renderer.render(scene, renderCamera)
   ready.value = true
   frame = requestAnimationFrame(animate)
 }
@@ -486,7 +595,7 @@ function updateMotionPreference(): void {
   reducedMotion = motionPreference?.matches ?? false
   if (controls) controls.enableDamping = !reducedMotion
   if (reducedMotion && focusAnimation && camera) {
-    camera.position.copy(focusAnimation.end)
+    camera.position.copy(focusAnimation.start).applyQuaternion(focusAnimation.turn)
     focusAnimation = undefined
   }
 }
@@ -494,6 +603,8 @@ function updateMotionPreference(): void {
 function onContextLost(event: Event): void {
   event.preventDefault()
   failed.value = true
+  ctxLayer?.dispose()
+  emit('imagery', 'off')
   emit('basemap', 'fallback')
   if (frame) cancelAnimationFrame(frame)
   frame = 0
@@ -513,15 +624,16 @@ onMounted(() => {
     renderer.domElement.setAttribute('aria-hidden', 'true')
     host.value.prepend(renderer.domElement)
     scene = new THREE.Scene()
-    camera = new THREE.PerspectiveCamera(43, 1, 0.1, 50)
-    camera.position.set(0, 0.65, 6.7)
+    camera = new THREE.PerspectiveCamera(GLOBE_FOV, 1, 0.1, 50)
+    renderCamera = camera.clone()
+    camera.position.copy(overviewPosition)
     controls = new OrbitControls(camera, renderer.domElement)
     controls.enablePan = false
     controls.enableDamping = true
     controls.dampingFactor = 0.09
     controls.rotateSpeed = 0.6
     controls.zoomSpeed = 0.8
-    controls.minDistance = 3.2
+    controls.minDistance = nativeZoomDistance(host.value.clientHeight)
     controls.maxDistance = 8.5
     controls.update()
     motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -531,6 +643,7 @@ onMounted(() => {
     renderer.domElement.addEventListener('pointerup', onPointerUp)
     renderer.domElement.addEventListener('webglcontextlost', onContextLost)
     addGlobe()
+    ctxLayer = new CtxSurface(scene, (state) => emit('imagery', state))
     rebuildMarkers()
     rebuildBoundary()
     updateSelection()
@@ -563,6 +676,7 @@ watch(
 watch(() => [props.geometry, props.showGeometry], rebuildBoundary, { deep: true })
 
 onBeforeUnmount(() => {
+  ctxLayer?.dispose()
   surfaceMaterial = undefined
   cancelAnimationFrame(frame)
   resizeObserver?.disconnect()
@@ -606,7 +720,7 @@ function fallbackPosition(point: GlobePoint): Record<string, string> {
     :class="{ 'is-ready': ready, 'has-fallback': failed }"
     tabindex="0"
     role="group"
-    aria-label="火星点位示意球。拖动旋转，双指或滚轮缩放，方向键调整视角。"
+    aria-label="火星球。拖动旋转，双指或滚轮放大查看 CTX 轨道影像，方向键调整视角。"
     @keydown="onKeydown"
   >
     <div v-if="failed" class="globe-fallback">
