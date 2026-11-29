@@ -47,7 +47,7 @@ python scripts/check_content_version.py \
 ## 四、本周结论
 
 - 内容版本 `atlas-20261115-v3`，五端一致：内容 / 导出 / SQLite / API / Agent 都报到同一个版本。
-- 反例也验过：把一个库的 `metadata.atlasContentVersion` 改成 `atlas-20261108-v1`，核对立刻报「版本不一致」并以退出码 1 结束，不会因为先导入而变绿。
+- 反例也验过：把一个库的 `metadata.atlasContentVersion` 手工改成一个更早的版本号（见交付包索引里的实测输出），核对立刻报「版本不一致」并以退出码 1 结束，不会因为先导入而变绿。
 - 数量一致：4 类、12 例、2 组对比；导出 31 条引用、18 个检索片段；Agent 侧 18 条文档（4 `type_intro` + 12 `case` + 2 `compare`）。
 - 修掉两处跨端问题：
   1. Agent 端原先加载不了我们的检索文本——`atlas-search.jsonl` 是 `id/kind/title/text`，而 `api/agent/retrieval.load_docs` 要 `{"docs": [{doc_id, doc_type, …}]}`。现在导出多写一份 `atlas-retrieval.json`，两边同一份文本、同一个版本号，不再需要第二套解析。

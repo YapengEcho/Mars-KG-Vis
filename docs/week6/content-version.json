@@ -1,6 +1,6 @@
 {
   "version": "atlas-20261115-v3",
-  "generatedAt": "2026-11-29T22:07:38+08:00",
+  "generatedAt": "2026-11-29T22:29:15+08:00",
   "content": {
     "version": "atlas-20261115-v3",
     "types": 4,
@@ -135,16 +135,16 @@
       "stale": false
     },
     {
-      "file": "docs/week6/README.md",
-      "line": 47,
+      "file": "docs/week6/cross-client-version.md",
+      "line": 49,
       "versions": [
         "atlas-20261115-v3"
       ],
       "stale": false
     },
     {
-      "file": "docs/week6/README.md",
-      "line": 51,
+      "file": "docs/week6/cross-client-version.md",
+      "line": 54,
       "versions": [
         "atlas-20261108-v1",
         "atlas-20261115-v3"

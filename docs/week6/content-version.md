@@ -19,5 +19,5 @@
 - `docs/week4/atlas-content.md:48` → `atlas-20261108-v1`、`atlas-20261115-v3`
 - `docs/week4/atlas-content.md:53` → `atlas-20261115-v3`
 - `docs/week4/atlas.md:20` → `atlas-20261115-v3`
-- `docs/week6/README.md:47` → `atlas-20261115-v3`
-- `docs/week6/README.md:51` → `atlas-20261108-v1`、`atlas-20261115-v3`
+- `docs/week6/cross-client-version.md:49` → `atlas-20261115-v3`
+- `docs/week6/cross-client-version.md:54` → `atlas-20261108-v1`、`atlas-20261115-v3`
