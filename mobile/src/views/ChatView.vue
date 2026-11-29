@@ -1,27 +1,28 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { LoaderCircle, MapPin, ScanLine, Send, Sparkles } from '@lucide/vue'
 import AssistantMarkdown from '../components/AssistantMarkdown.vue'
 import ChatModelSettings from '../components/ChatModelSettings.vue'
 import SlideCard from '../components/SlideCard.vue'
 import { isChatWebLink } from '../lib/chatMarkdown'
+import { useChatKeyboardViewport } from '../lib/chatKeyboardViewport'
 import { fetchCapabilities } from '../services/api'
 import type { AgentAction } from '../services/api'
 import { chat } from '../stores/chat'
 const router = useRouter()
 const draft = ref('')
 const agentReady = ref<boolean | null>(null)
-const shellEl = ref<HTMLElement>()
 const scrollEl = ref<HTMLElement>()
+const shellEl = ref<HTMLElement>()
 const inputEl = ref<HTMLInputElement>()
-const keyboardOpen = ref(false)
+const { keyboardOpen, updateKeyboardViewport, resetKeyboardViewport } =
+  useChatKeyboardViewport(shellEl, inputEl)
 const thread = computed(() => chat.state.thread)
 const busy = computed(() => chat.state.busy)
 const error = computed(() => chat.state.error)
 const modelStatus = computed(() => chat.state.model?.model ?? statusText())
 onMounted(async () => {
-  window.visualViewport?.addEventListener('resize', updateKeyboardViewport)
   await scrollToEnd()
   try {
     const capabilities = await fetchCapabilities()
@@ -30,30 +31,6 @@ onMounted(async () => {
     agentReady.value = null
   }
 })
-onBeforeUnmount(() => {
-  window.visualViewport?.removeEventListener('resize', updateKeyboardViewport)
-  resetKeyboardViewport()
-})
-function resetKeyboardViewport() {
-  keyboardOpen.value = false
-  shellEl.value?.closest<HTMLElement>('.app-shell')?.style.removeProperty('--chat-viewport-height')
-}
-function updateKeyboardViewport() {
-  const viewport = window.visualViewport
-  if (
-    !viewport ||
-    document.activeElement !== inputEl.value ||
-    viewport.scale !== 1 ||
-    window.innerHeight - viewport.height < 96
-  ) {
-    resetKeyboardViewport()
-    return
-  }
-  keyboardOpen.value = true
-  shellEl.value
-    ?.closest<HTMLElement>('.app-shell')
-    ?.style.setProperty('--chat-viewport-height', `${Math.floor(viewport.height)}px`)
-}
 async function scrollToEnd() {
   await nextTick()
   const element = scrollEl.value
