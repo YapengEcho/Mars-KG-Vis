@@ -102,12 +102,16 @@ def sqlite_facts(database: Path, content_path: Path, work: Path) -> dict[str, An
         types = db.execute("SELECT COUNT(*) FROM atlas_types").fetchone()[0]
         cases = db.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
         links = db.execute("SELECT COUNT(*) FROM case_documents").fetchone()[0]
+        comparisons = db.execute(
+            "SELECT COUNT(*) FROM atlas_content WHERE kind='comparison'"
+        ).fetchone()[0]
         titles = [row[0] for row in db.execute("SELECT title FROM cases ORDER BY id")]
     imported = meta.get("atlasImport") or {}
     return {
         "version": meta.get("atlasContentVersion"),
         "types": types,
         "cases": cases,
+        "comparisons": comparisons,
         "citations": links,
         "receiptVersion": receipt.get("version"),
         "receiptSha256": receipt.get("sha256"),
