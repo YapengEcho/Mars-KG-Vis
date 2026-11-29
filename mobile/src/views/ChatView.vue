@@ -6,6 +6,8 @@ import AssistantMarkdown from '../components/AssistantMarkdown.vue'
 import ChatModelSettings from '../components/ChatModelSettings.vue'
 import SlideCard from '../components/SlideCard.vue'
 import { isChatWebLink } from '../lib/chatMarkdown'
+import { draftAfterSend } from '../lib/chatDraft'
+import { resolveActionRoute } from '../lib/chatRouting'
 import { fetchCapabilities } from '../services/api'
 import type { AgentAction } from '../services/api'
 import { chat } from '../stores/chat'
@@ -52,9 +54,9 @@ async function scrollToEnd() {
 async function send() {
   const text = draft.value.trim()
   if (!text || chat.state.busy) return
-  draft.value = ''
   await scrollToEnd()
-  await chat.send(text, selectedTaskId.value || undefined)
+  const delivered = await chat.send(text, selectedTaskId.value || undefined)
+  draft.value = draftAfterSend(draft.value, text, delivered)
   await scrollToEnd()
 }
 function resetThread() {
@@ -64,17 +66,8 @@ function resetThread() {
   scrollToEnd()
 }
 function runAction(action: AgentAction, message?: ChatEntry) {
-  if (action.type === 'locate' && action.slideId) {
-    router.push({ path: '/', query: { focus: action.slideId } })
-  } else if (action.type === 'open_recognize') {
-    router.push('/recognize')
-  } else if (action.type === 'open_task' && action.taskId) {
-    const taskKind = message?.taskKind ?? selectedTaskMode.value
-    router.push({
-      path: '/recognize',
-      query: { task: action.taskId, ...(taskKind === 'detect' ? { mode: 'detect' } : {}) },
-    })
-  }
+  const target = resolveActionRoute(action, message?.taskKind ?? (selectedTaskMode.value || undefined))
+  if (target) router.push(target)
 }
 function statusText() {
   if (agentReady.value === true) return '内置助手已连接'
