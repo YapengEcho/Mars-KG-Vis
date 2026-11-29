@@ -66,8 +66,9 @@ class TaskStore:
             connection.close()
 
     @contextmanager
-    def cursor(self, *, lock_queue=False):
-        with self.connect() as db, closing(db.cursor(**self.cursor_options)) as cursor:
+    def cursor(self, *, lock_queue=False, connect=None):
+        open_connection = self.connect if connect is None else connect
+        with open_connection() as db, closing(db.cursor(**self.cursor_options)) as cursor:
             if lock_queue:
                 self.lock_queue(cursor)
             yield cursor
@@ -118,21 +119,25 @@ class TaskStore:
                  json.dumps(prepared.weights) if kind == 'classify' else None,prepared.preview,screen_input))
         return task_id
 
-    def recover_interrupted(self):
-        with self.cursor(lock_queue=True) as cursor:
+    def recover_interrupted(self, *, connect=None):
+        with self.cursor(lock_queue=True, connect=connect) as cursor:
             self.execute(cursor, """UPDATE recognition_jobs SET status='failed',finished_at=?,error_code='PROCESS_RESTARTED',
                 pixels=NULL,weights_json=NULL,screen_input=NULL WHERE status IN ('queued','running')""", (now(),))
 
-    def claim(self):
-        with self.cursor(lock_queue=True) as cursor:
+    def requeue_running(self, *, connect=None):
+        with self.cursor(lock_queue=True, connect=connect) as cursor:
+            cursor.execute("UPDATE recognition_jobs SET status='queued' WHERE status='running'")
+
+    def claim(self, *, connect=None):
+        with self.cursor(lock_queue=True, connect=connect) as cursor:
             row = self.execute(cursor, "SELECT * FROM recognition_jobs WHERE status='queued' "
                                        f"ORDER BY {self.queue_order} LIMIT 1").fetchone()
             if row:
                 self.execute(cursor, "UPDATE recognition_jobs SET status='running' WHERE id=?", (row['id'],))
             return row
 
-    def finish(self, task_id, result=None, error=None, *, screening=None):
-        with self.cursor() as cursor:
+    def finish(self, task_id, result=None, error=None, *, screening=None, connect=None):
+        with self.cursor(connect=connect) as cursor:
             self.execute(cursor, '''UPDATE recognition_jobs SET status=?,finished_at=?,result_json=?,error_code=?,screening_json=?,
                 pixels=NULL,weights_json=NULL,screen_input=NULL WHERE id=? AND status='running' ''',
                 ('failed' if error else 'completed', now(),

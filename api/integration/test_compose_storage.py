@@ -3,6 +3,8 @@
 from contextlib import closing
 import os
 from pathlib import Path
+from threading import Event
+from time import monotonic, sleep
 from urllib.parse import quote
 
 from fastapi.testclient import TestClient
@@ -10,10 +12,14 @@ import pytest
 from redis import Redis
 
 from api.main import create_app
+from api.classifier import prepare_image
+from api.image_policy import decode_image
 from api.mysql_catalog import import_mysql_catalog
 from api.mysql_connection import MySQLConfig, mysql_connection
+from api.mysql_recognition import MySQLTaskStore, MySQLWorkerLock
+from api.recognition_worker import RecognitionWorker
 from api.schemas import Catalog
-from api.tests.test_recognition import FakeBinaryScreen, FakeClassifier, credential, submit, wait_result
+from api.tests.test_recognition import FakeBinaryScreen, FakeClassifier, credential, png, submit, wait_result
 
 
 @pytest.mark.skipif(os.getenv('MARS_TEST_COMPOSE_STORAGE') != '1', reason='requires a disposable Compose project')
@@ -60,3 +66,59 @@ def test_catalog_chart_cache_and_private_task_survive_api_restart(monkeypatch):
         task_url_path = '/api/recognition/tasks/' + task_id
         assert restarted.get(task_url_path, headers=owner).json() == result
         assert restarted.get(task_url_path, headers=other).status_code == 404
+
+
+@pytest.mark.skipif(os.getenv('MARS_TEST_COMPOSE_STORAGE') != '1', reason='requires a disposable Compose project')
+def test_mysql_worker_recovers_running_and_queued_tasks_after_lock_session_loss():
+    password = quote(os.environ['MARS_MYSQL_PASSWORD'], safe='')
+    port = int(os.getenv('MARS_MYSQL_PORT', '3307'))
+    config = MySQLConfig.from_url(f'mysql://mars:{password}@127.0.0.1:{port}/mars_recognition')
+    store = MySQLTaskStore(config)
+    entered, resume = Event(), Event()
+
+    class PausedClassifier(FakeClassifier):
+        calls = 0
+
+        def predict(self, prepared):
+            self.calls += 1
+            if self.calls == 1:
+                entered.set()
+                assert resume.wait(10)
+            return super().predict(prepared)
+
+    def wait_for(predicate):
+        deadline = monotonic() + 8
+        while monotonic() < deadline:
+            if predicate():
+                return True
+            sleep(.025)
+        return False
+
+    worker = RecognitionWorker(store, PausedClassifier(), binary_screen=FakeBinaryScreen(),
+                               worker_lock=MySQLWorkerLock(config))
+    worker.start()
+    try:
+        old_connection = worker.lock.connection.connection_id
+        owner = store.authenticate(store.issue_session()['token'])
+        image = png()
+        prepared = prepare_image(decode_image(image))
+        running = store.enqueue(owner, prepared, worker.model.version, screen_input=image)
+        queued = store.enqueue(owner, prepared, worker.model.version, screen_input=image)
+        worker.wake.set()
+        assert entered.wait(5)
+        with mysql_connection(config) as connection, closing(connection.cursor()) as cursor:
+            cursor.execute(f'KILL CONNECTION {int(old_connection)}')
+            cursor.execute('SELECT GET_LOCK(%s, 5)', (worker.lock.name,))
+            assert cursor.fetchone() == (1,)
+            resume.set()
+            assert wait_for(lambda: not worker.available)
+            assert store.get(owner, running)['status'] == 'running'
+            assert store.get(owner, queued)['status'] == 'queued'
+        assert wait_for(lambda: all(store.get(owner, task)['status'] == 'completed'
+                                    for task in (running, queued)))
+        assert worker.available
+        assert worker.lock.connection.connection_id != old_connection
+        assert worker.model.calls == 3
+    finally:
+        resume.set()
+        worker.close()

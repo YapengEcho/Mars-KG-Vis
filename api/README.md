@@ -75,6 +75,8 @@ python -m scripts.migrate_recognition_mysql --sqlite output/runtime/recognition.
 
 MySQL 的目录库与识别库使用独立 schema。Compose 示例用于本机联调。已有 MySQL 和 Redis 服务可直接通过上述三个变量连接，URL 中的密码若含保留字符需进行百分号编码。要验证 Redis 是否写入，可先打开目录统计页，再运行 `docker compose exec redis redis-cli --scan --pattern 'mars:catalog-chart:*'`。
 
+识别线程运行中失去 MySQL 连接时会暂停接单，重新获得数据库锁后继续处理排队任务，并重跑刚才中断的任务。在此期间可通过 `/api/capabilities` 查看识别是否可用。
+
 原始真实目录用`--raw`导入，状态固定为`staging`，不能直接作为APP目录发布。必须先核准火星坐标约定，再从经过校验的Catalog契约生成独立正式版本；不要仅手工改状态。当前本机原始PRJ写地球WGS84，与火星资料语义不一致，交接记录已标注。
 
 `api/image_policy.py`提供PNG／JPEG输入检查：8MiB、4096×4096总像素上限、最长边8192像素。分类服务复用此入口，任务协议和预处理见 [识别接口约定](../contracts/recognition.md)。

@@ -1,11 +1,12 @@
 """MySQL implementation of the private device and recognition task store."""
 
-from contextlib import closing, ExitStack, suppress
+from contextlib import closing, contextmanager, ExitStack, suppress
 from hashlib import sha256
 
 from mysql.connector import Error
 
-from api.mysql_connection import MySQLConfig, MySQLStorageError, create_mysql_tables, mysql_connection
+from api.mysql_connection import (MySQLConfig, MySQLStorageError, MySQLWorkerLockBusy,
+                                  create_mysql_tables, mysql_connection)
 from api.recognition_store import TaskStore
 
 
@@ -40,11 +41,14 @@ class MySQLWorkerLock:
 
     def acquire(self):
         with ExitStack() as stack:
-            connection = stack.enter_context(mysql_connection(self.config))
+            connection = stack.enter_context(mysql_connection(self.config, persistent=True))
             with closing(connection.cursor()) as cursor:
                 cursor.execute('SELECT GET_LOCK(%s, 0)', (self.name,))
-                if cursor.fetchone()[0] != 1:
-                    raise RuntimeError('Recognition database already has a worker; use one API process.')
+                acquired = cursor.fetchone()[0]
+                if acquired is None:
+                    raise MySQLStorageError('MySQL could not acquire the worker lock.')
+                if acquired != 1:
+                    raise MySQLWorkerLockBusy('Recognition database already has a worker; use one API process.')
             self.connection = connection
             self.session = stack.pop_all()
 
@@ -55,6 +59,23 @@ class MySQLWorkerLock:
             self.connection.ping(reconnect=False)
         except Error:
             raise MySQLStorageError('The MySQL worker lock connection was lost.') from None
+
+    @contextmanager
+    def transaction(self):
+        """Perform job writes on the session that owns the lock."""
+        connection = self.connection
+        if connection is None:
+            raise MySQLStorageError('The MySQL worker lock has not been acquired.')
+        try:
+            try:
+                yield connection
+                connection.commit()
+            except BaseException:
+                with suppress(Error):
+                    connection.rollback()
+                raise
+        except Error as error:
+            raise MySQLStorageError(f'MySQL could not complete the worker transaction ({error.errno}).') from None
 
     def release(self):
         self.connection = None

@@ -9,6 +9,7 @@ import threading
 from api.classifier import PreparedImage, classification_result
 from api.detector import detect_and_classify
 from api.image_policy import decode_image, is_ctx_grayscale
+from api.mysql_connection import MySQLStorageError, MySQLWorkerLockBusy
 
 logger = logging.getLogger(__name__)
 
@@ -53,14 +54,17 @@ class RecognitionWorker:
         self.detector = detector
         self.binary_screen = binary_screen
         self.lock = worker_lock if worker_lock is not None else WorkerLock(store.path)
+        self.worker_connection = getattr(self.lock, 'transaction', None)
         self.stop = threading.Event()
         self.wake = threading.Event()
+        self._ready = threading.Event()
         self.thread = None
 
     @property
     def _model_worker_ready(self):
         return (self.model is not None and
-                self.thread is not None and self.thread.is_alive() and not self.stop.is_set())
+                self.thread is not None and self.thread.is_alive() and
+                self._ready.is_set() and not self.stop.is_set())
 
     @property
     def available(self):
@@ -73,8 +77,9 @@ class RecognitionWorker:
     def start(self):
         self.lock.acquire()
         try:
-            self.store.recover_interrupted()
+            self.store.recover_interrupted(connect=self.worker_connection)
             if self.model is not None and (self.binary_screen is not None or self.detector is not None):
+                self._ready.set()
                 self.thread = threading.Thread(target=self.run, name='mars-classifier', daemon=True)
                 self.thread.start()
         except BaseException:
@@ -95,38 +100,60 @@ class RecognitionWorker:
         decision = 'possible_landslide' if score >= threshold else 'no_landslide'
         return dict(decision=decision, score=score, threshold=threshold, modelVersion=self.binary_screen.version)
 
+    def process_next(self):
+        self.lock.check()
+        row = self.store.claim(connect=self.worker_connection)
+        if row is None:
+            self.wake.wait(.25)
+            self.wake.clear()
+            return
+
+        result, screening, error = None, None, None
+        try:
+            if row['kind'] == 'detect':
+                result = detect_and_classify(bytes(row['pixels']), self.detector, self.model)
+            else:
+                metadata = json.loads(row['input_json'])
+                screening = self.screen(decode_image(bytes(row['screen_input'])), metadata)
+                if screening['decision'] == 'possible_landslide':
+                    prepared = PreparedImage(bytes(row['pixels']), json.loads(row['weights_json']),
+                                             metadata, bytes(row['preview']))
+                    result = classification_result(self.model.predict(prepared), self.model)
+        except Exception:
+            # Do not return model errors, paths, or submitted image data to clients.
+            logger.warning('Inference failed for task %s', row['id'])
+            error, screening = 'INFERENCE_FAILED', None
+        self.lock.check()
+        self.store.finish(row['id'], result=result, error=error, screening=screening,
+                          connect=self.worker_connection)
+
     def run(self):
+        recovering = False
         try:
             while not self.stop.is_set():
-                self.lock.check()
-                row = self.store.claim()
-                if row is None:
-                    self.wake.wait(.25)
-                    self.wake.clear()
-                    continue
                 try:
-                    screening = None
-                    if row['kind'] == 'detect':
-                        result = detect_and_classify(bytes(row['pixels']), self.detector, self.model)
-                    else:
-                        metadata = json.loads(row['input_json'])
-                        screening = self.screen(decode_image(bytes(row['screen_input'])), metadata)
-                        result = None
-                        if screening['decision'] == 'possible_landslide':
-                            prepared = PreparedImage(bytes(row['pixels']), json.loads(row['weights_json']),
-                                                     metadata, bytes(row['preview']))
-                            result = classification_result(self.model.predict(prepared), self.model)
-                except Exception:
-                    # Do not send exception text, filesystem paths or submitted image data to clients.
-                    logger.warning('Inference failed for task %s', row['id'])
-                    self.lock.check()
-                    self.store.finish(row['id'], error='INFERENCE_FAILED')
-                else:
-                    self.lock.check()
-                    self.store.finish(row['id'], result=result, screening=screening)
+                    if recovering:
+                        self.lock.acquire()
+                        if self.stop.is_set():
+                            break
+                        self.store.requeue_running(connect=self.worker_connection)
+                        self._ready.set()
+                        recovering = False
+                        logger.info('MySQL recognition worker recovered and resumed the queue.')
+                    self.process_next()
+                except (MySQLStorageError, MySQLWorkerLockBusy):
+                    if self.worker_connection is None:
+                        raise
+                    self._ready.clear()
+                    self.lock.release()
+                    if not recovering:
+                        logger.warning('MySQL recognition worker lost storage access; retrying.')
+                    recovering = True
+                    self.stop.wait(1)
         except Exception:
             logger.exception('Recognition worker stopped; restart the API to recover pending jobs.')
         finally:
+            self._ready.clear()
             self.lock.release()
 
     def close(self):

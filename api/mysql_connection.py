@@ -14,6 +14,10 @@ class MySQLStorageError(OSError):
     pass
 
 
+class MySQLWorkerLockBusy(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class MySQLConfig:
     host: str
@@ -44,18 +48,22 @@ class MySQLConfig:
 
 
 @contextmanager
-def mysql_connection(config: MySQLConfig):
+def mysql_connection(config: MySQLConfig, *, persistent=False):
     import mysql.connector
 
     connection = None
     try:
+        # The worker needs connector.Error even if a commit loses its connection.
+        driver_options = {'use_pure': True} if persistent else {}
         connection = mysql.connector.connect(
             host=config.host, port=config.port, database=config.database,
             user=config.user, password=config.password, charset='utf8mb4',
             connection_timeout=5, read_timeout=10, write_timeout=10,
+            **driver_options,
         )
         yield connection
-        connection.commit()
+        if not persistent:
+            connection.commit()
     except mysql.connector.Error as error:
         raise MySQLStorageError(f'MySQL could not complete the storage operation ({error.errno}).') from None
     finally:
