@@ -10,10 +10,12 @@ Usage::
 
     python scripts/check_content_version.py --catalog-db <staging.db> --out <dir>
 
-`--catalog-db` only has to contain the 12 catalogue records (the private handoff
-build works). `--ready-db` is optional and only enables the HTTP API end, because
-`api.main.create_app` refuses a staged catalog. Without them the SQLite/API ends
-are reported as skipped rather than failed.
+Both database flags are read-only: the script copies the file and reads what it
+already stores, so an old library is reported as old. Use
+`scripts/import_atlas_sqlite.py --publish` to refresh a library first if that is
+what you want to check. `--db` needs the content already imported; `--ready-db`
+additionally serves `/api/atlas` (it must be a published catalog). Without them
+the SQLite/API ends are reported as skipped rather than failed.
 """
 
 from __future__ import annotations
@@ -91,44 +93,66 @@ def export_facts(content_path: Path, work: Path) -> dict[str, Any]:
     }
 
 
-def sqlite_facts(database: Path, content_path: Path, work: Path) -> dict[str, Any]:
-    from api import content_store  # noqa: PLC0415 - optional dependency
+def sqlite_facts(database: Path) -> dict[str, Any]:
+    """Read what the database already holds - never imports the current content.
 
-    copy = work / "content-check.db"
-    shutil.copy2(database, copy)
-    receipt = content_store.import_atlas(copy, content_path, publish=True)
-    with content_store.read_database(copy) as db:
-        meta = content_store.metadata(db)
-        types = db.execute("SELECT COUNT(*) FROM atlas_types").fetchone()[0]
-        cases = db.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
-        links = db.execute("SELECT COUNT(*) FROM case_documents").fetchone()[0]
-        comparisons = db.execute(
-            "SELECT COUNT(*) FROM atlas_content WHERE kind='comparison'"
-        ).fetchone()[0]
-        titles = [row[0] for row in db.execute("SELECT title FROM cases ORDER BY id")]
+    The earlier version imported the new text into a copy first, so an old library
+    looked up to date. This opens the file with `mode=ro` and reports the stored
+    rows; importing is covered by its own test
+    (`test_import_into_database_reports_its_own_version`).
+    """
+
+    import sqlite3  # noqa: PLC0415 - only needed for this end
+
+    uri = database.resolve().as_uri() + "?mode=ro"
+    connection = sqlite3.connect(uri, uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        meta = {
+            row["key"]: json.loads(row["value"])
+            for row in connection.execute("SELECT * FROM metadata")
+        }
+        types = connection.execute("SELECT COUNT(*) FROM atlas_types").fetchone()[0]
+        cases = connection.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
+        links = connection.execute("SELECT COUNT(*) FROM case_documents").fetchone()[0]
+        has_content = bool(
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='atlas_content'"
+            ).fetchone()
+        )
+        comparisons = (
+            connection.execute(
+                "SELECT COUNT(*) FROM atlas_content WHERE kind='comparison'"
+            ).fetchone()[0]
+            if has_content
+            else 0
+        )
+        titles = [row[0] for row in connection.execute("SELECT title FROM cases ORDER BY id")]
+    finally:
+        connection.close()
     imported = meta.get("atlasImport") or {}
     return {
         "version": meta.get("atlasContentVersion"),
+        "hasContent": has_content,
         "types": types,
         "cases": cases,
         "comparisons": comparisons,
         "citations": links,
-        "receiptVersion": receipt.get("version"),
-        "receiptSha256": receipt.get("sha256"),
-        "importedSha256": imported.get("sha256"),
+        "receiptSha256": imported.get("sha256"),
+        "importedUtc": imported.get("importedUtc"),
         "titleDigest": canonical(titles),
     }
 
 
-def api_facts(ready_db: Path, content_path: Path, work: Path) -> dict[str, Any]:
+def api_facts(database: Path, work: Path) -> dict[str, Any]:
+    """Ask the running API what it serves from the database as it stands."""
+
     from fastapi.testclient import TestClient  # noqa: PLC0415 - optional dependency
 
-    from api import content_store  # noqa: PLC0415
     from api.main import create_app  # noqa: PLC0415
 
     copy = work / "content-check-ready.db"
-    shutil.copy2(ready_db, copy)
-    content_store.import_atlas(copy, content_path, publish=True)
+    shutil.copy2(database, copy)
     app = create_app(database_path=copy)
     with TestClient(app) as client:  # the catalog and content paths load in lifespan
         payload = client.get("/api/atlas").json()
@@ -278,12 +302,16 @@ def run(
         ends["export"]["blockDigest"] = exported["blockDigest"]
 
         if catalog_db is None:
-            ends["sqlite"] = {"status": "skip", "detail": "未提供 --catalog-db（需含 12 条目录记录的库）"}
+            ends["sqlite"] = {"status": "skip", "detail": "未提供 --db（已导入内容的库）"}
         else:
             try:
-                facts = sqlite_facts(catalog_db, content_path, work)
+                facts = sqlite_facts(catalog_db)
                 facts["status"] = "ok"
-                facts["detail"] = f"导入凭据 sha256={str(facts['receiptSha256'])[:12]}…"
+                if not facts.get("hasContent"):
+                    facts["detail"] = "库里还没有导入过图鉴内容"
+                else:
+                    imported = facts.get("importedUtc") or "未记录导入时间"
+                    facts["detail"] = f"库内既有内容，导入于 {imported}"
                 ends["sqlite"] = facts
             except Exception as error:  # noqa: BLE001 - report the failure, keep going
                 ends["sqlite"] = {"status": "fail", "detail": f"{type(error).__name__}: {error}"}
@@ -292,7 +320,7 @@ def run(
             ends["api"] = {"status": "skip", "detail": "未提供 --ready-db（已发布目录库）"}
         else:
             try:
-                facts = api_facts(ready_db, content_path, work)
+                facts = api_facts(ready_db, work)
                 facts["status"] = "ok"
                 facts["detail"] = f"dataMode={facts['dataMode']}，限制 {facts['limits']} 条"
                 ends["api"] = facts
@@ -333,8 +361,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="核对图鉴内容版本在各端是否一致")
     parser.add_argument("--content", type=Path, default=DEFAULT_CONTENT)
     parser.add_argument("--out", type=Path, required=True, help="报告输出目录")
-    parser.add_argument("--catalog-db", type=Path, help="含 12 条目录记录的 staging 库（校验 SQLite 导入）")
-    parser.add_argument("--ready-db", type=Path, help="已发布目录库（校验 /api/atlas）")
+    parser.add_argument("--db", dest="catalog_db", type=Path, help="已导入图鉴内容的库（只读，不重新导入）")
+    parser.add_argument("--ready-db", type=Path, help="API 使用的内容库（只读，不重新导入）")
     parser.add_argument("--skip-docs", action="store_true")
     args = parser.parse_args(argv)
 

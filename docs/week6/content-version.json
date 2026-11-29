@@ -1,6 +1,6 @@
 {
   "version": "atlas-20261115-v3",
-  "generatedAt": "2026-11-29T16:40:48+08:00",
+  "generatedAt": "2026-11-29T22:07:38+08:00",
   "content": {
     "version": "atlas-20261115-v3",
     "types": 4,
@@ -25,16 +25,16 @@
     },
     "sqlite": {
       "version": "atlas-20261115-v3",
+      "hasContent": true,
       "types": 4,
       "cases": 12,
       "comparisons": 2,
       "citations": 12,
-      "receiptVersion": "atlas-20261115-v3",
       "receiptSha256": "fddd1a0754f9959f51053c08270f0fa90b16a91c9674aea6430aa22978becf32",
-      "importedSha256": "fddd1a0754f9959f51053c08270f0fa90b16a91c9674aea6430aa22978becf32",
+      "importedUtc": "2026-11-29T14:07:02.269052+00:00",
       "titleDigest": "280a20e1d9ba8f103accaf2ee2b3da8e20b2b81820e8e7cf566a85621459315b",
       "status": "ok",
-      "detail": "导入凭据 sha256=fddd1a0754f9…"
+      "detail": "库内既有内容，导入于 2026-11-29T14:07:02.269052+00:00"
     },
     "api": {
       "version": "atlas-20261115-v3",
