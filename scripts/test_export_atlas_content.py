@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ from export_atlas_content import (
     citation_rows,
     export,
     load_content,
+    retrieval_docs,
     search_blocks,
 )
 
@@ -80,6 +82,33 @@ class AtlasContentTest(unittest.TestCase):
         self.assertIn("表 2", joined)
         self.assertNotRegex(joined, r"°[EW]")
 
+    def test_retrieval_docs_match_the_agent_loader(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            export(DEFAULT_CONTENT, out, None)
+            payload = json.loads((out / "atlas-retrieval.json").read_text(encoding="utf-8"))
+        docs = payload["docs"]
+        self.assertEqual(payload["version"], self.content["version"])
+        self.assertEqual(len(docs), 18)
+        self.assertEqual({doc["doc_type"] for doc in docs}, {"type_intro", "compare", "case"})
+        for doc in docs:
+            self.assertEqual(doc["content_version"], self.content["version"])
+            self.assertTrue(doc["source_title"])
+            self.assertTrue(doc["source_url"].startswith("https://"))
+        case_doc = next(doc for doc in docs if doc["doc_id"] == "case-ls-0493")
+        self.assertEqual(case_doc["slide_ids"], ["ls_0493"])
+        self.assertEqual(case_doc["case_type"], "SL")
+        slash_doc = next(doc for doc in docs if doc["doc_id"] == "type-SL")
+        self.assertEqual(len(slash_doc["slide_ids"]), 3)
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from api.agent.retrieval import load_docs  # noqa: PLC0415 - optional dependency
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "retrieval.json"
+            path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            loaded = load_docs(path)
+        self.assertEqual(len(loaded), 18)
+
     def test_export_writes_every_artifact(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
@@ -94,6 +123,7 @@ class AtlasContentTest(unittest.TestCase):
                     "atlas-cases.csv",
                     "atlas-citations.csv",
                     "atlas-search.jsonl",
+                    "atlas-retrieval.json",
                     "atlas-export-summary.json",
                     "atlas-limits.md",
                 },

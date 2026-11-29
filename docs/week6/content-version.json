@@ -1,0 +1,155 @@
+{
+  "version": "atlas-20261115-v3",
+  "generatedAt": "2026-11-29T16:40:02+08:00",
+  "content": {
+    "version": "atlas-20261115-v3",
+    "types": 4,
+    "cases": 12,
+    "comparisons": 2,
+    "citations": 31,
+    "blocks": 18,
+    "caseDigest": "93157941fa0f7a0ddfd3b46e335b846fa3b08bbd8f21dbfffbcf7e01c34f9810",
+    "textDigest": "b299ecedeb93fcb0ce5e92a8df08a396aa05e65a7bc87c0d573389984f364264"
+  },
+  "ends": {
+    "export": {
+      "version": "atlas-20261115-v3",
+      "types": 4,
+      "cases": 12,
+      "comparisons": 2,
+      "citations": 31,
+      "blocks": 18,
+      "status": "ok",
+      "detail": "检索片段 18 条，Agent 文档 18 条",
+      "blockDigest": "66866cffc0494a11b7ee46ef1f67472ed0926480b6ac4ec99c0a3af8d2a2ab14"
+    },
+    "sqlite": {
+      "version": "atlas-20261115-v3",
+      "types": 4,
+      "cases": 12,
+      "citations": 12,
+      "receiptVersion": "atlas-20261115-v3",
+      "receiptSha256": "fddd1a0754f9959f51053c08270f0fa90b16a91c9674aea6430aa22978becf32",
+      "importedSha256": "fddd1a0754f9959f51053c08270f0fa90b16a91c9674aea6430aa22978becf32",
+      "titleDigest": "280a20e1d9ba8f103accaf2ee2b3da8e20b2b81820e8e7cf566a85621459315b",
+      "status": "ok",
+      "detail": "导入凭据 sha256=fddd1a0754f9…"
+    },
+    "api": {
+      "version": "atlas-20261115-v3",
+      "catalogVersion": "mars-landslides-20261031-v2",
+      "dataMode": "catalog",
+      "types": 4,
+      "cases": 12,
+      "comparisons": 2,
+      "limits": 7,
+      "caseIds": [
+        "case-ls-0482",
+        "case-ls-0483",
+        "case-ls-0493",
+        "case-ls-0505",
+        "case-ls-0528",
+        "case-ls-0529",
+        "case-ls-0533",
+        "case-ls-0591",
+        "case-ls-0592",
+        "case-ls-0594",
+        "case-ls-0597",
+        "case-ls-0688"
+      ],
+      "status": "ok",
+      "detail": "dataMode=catalog，限制 7 条"
+    },
+    "agent": {
+      "version": "atlas-20261115-v3",
+      "docs": 18,
+      "types": 4,
+      "cases": 12,
+      "comparisons": 2,
+      "kinds": [
+        "case",
+        "compare",
+        "type_intro"
+      ],
+      "docDigest": "0e9a6e588cd1b4629462125a8e398bab3a1adc59445937dbd10c370ab2e3557c",
+      "hits": [
+        "type-SL",
+        "type-CL",
+        "type-SP"
+      ],
+      "status": "ok",
+      "detail": "18 条，检索命中 type-SL, type-CL, type-SP"
+    }
+  },
+  "problems": [],
+  "docs": [
+    {
+      "file": "docs/week3/atlas.md",
+      "line": 18,
+      "versions": [
+        "atlas-20261108-v1",
+        "atlas-20261115-v3"
+      ],
+      "stale": false
+    },
+    {
+      "file": "docs/week4/atlas-asset-check.md",
+      "line": 3,
+      "versions": [
+        "atlas-20261115-v3"
+      ],
+      "stale": false
+    },
+    {
+      "file": "docs/week4/atlas-content.md",
+      "line": 44,
+      "versions": [
+        "atlas-20261115-v3"
+      ],
+      "stale": false
+    },
+    {
+      "file": "docs/week4/atlas-content.md",
+      "line": 48,
+      "versions": [
+        "atlas-20261108-v1",
+        "atlas-20261115-v3"
+      ],
+      "stale": false
+    },
+    {
+      "file": "docs/week4/atlas-content.md",
+      "line": 53,
+      "versions": [
+        "atlas-20261115-v3"
+      ],
+      "stale": false
+    },
+    {
+      "file": "docs/week4/atlas.md",
+      "line": 20,
+      "versions": [
+        "atlas-20261115-v3"
+      ],
+      "stale": false
+    },
+    {
+      "file": "docs/week6/README.md",
+      "line": 47,
+      "versions": [
+        "atlas-20261115-v3"
+      ],
+      "stale": false
+    },
+    {
+      "file": "docs/week6/README.md",
+      "line": 51,
+      "versions": [
+        "atlas-20261108-v1",
+        "atlas-20261115-v3"
+      ],
+      "stale": false
+    }
+  ],
+  "verdict": "consistent"
+}

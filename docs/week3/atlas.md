@@ -15,7 +15,7 @@
 ## 2. 内容文件 `mobile/src/content/atlas.json`
 
 ```
-version           atlas-20261108-v1
+version           atlas-20261108-v1（第4周起为 atlas-20261115-v3，见 docs/week4/atlas-content.md）
 sourceDocument    {id, title, url, note}          论文 DOI 与页码口径
 dataNote          为什么这里没有坐标/面积/影像
 types[4]          {type, name, english, quote, deposits, flow, recognize[], confusable, citations[], caseIds[]}
