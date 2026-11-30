@@ -1,5 +1,5 @@
 """Private task database, separate from the read-only geological catalog."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -23,6 +23,10 @@ class QueueFull(Exception):
 
 
 class TaskStore:
+    placeholder = '?'
+    queue_order = 'rowid'
+    cursor_options = {}
+
     def __init__(self, path):
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,21 +65,36 @@ class TaskStore:
         finally:
             connection.close()
 
+    @contextmanager
+    def cursor(self, *, lock_queue=False, connect=None):
+        open_connection = self.connect if connect is None else connect
+        with open_connection() as db, closing(db.cursor(**self.cursor_options)) as cursor:
+            if lock_queue:
+                self.lock_queue(cursor)
+            yield cursor
+
+    def lock_queue(self, cursor):
+        cursor.execute('BEGIN IMMEDIATE')
+
+    def execute(self, cursor, query, values=()):
+        cursor.execute(query.replace('?', self.placeholder), values)
+        return cursor
+
     def issue_session(self):
         token = secrets.token_urlsafe(32)
         expiry = (datetime.now(timezone.utc)+timedelta(days=90)).isoformat()
-        with self.connect() as db:
-            db.execute('INSERT INTO recognition_sessions VALUES (?,?,?)',
-                       (hashlib.sha256(token.encode()).hexdigest(), now(), expiry))
+        with self.cursor(lock_queue=True) as cursor:
+            self.execute(cursor, 'INSERT INTO recognition_sessions VALUES (?,?,?)',
+                         (hashlib.sha256(token.encode()).hexdigest(), now(), expiry))
         return dict(token=token, tokenType='Bearer', expiresAt=expiry)
 
     def authenticate(self, token):
         if not isinstance(token, str) or not 40 <= len(token) <= 128:
             return None
         digest = hashlib.sha256(token.encode()).hexdigest()
-        with self.connect() as db:
-            found = db.execute('SELECT 1 FROM recognition_sessions WHERE token_hash=? AND expires_at>?',
-                               (digest,now())).fetchone()
+        with self.cursor() as cursor:
+            found = self.execute(cursor, 'SELECT 1 FROM recognition_sessions WHERE token_hash=? AND expires_at>?',
+                                 (digest, now())).fetchone()
         return digest if found else None
 
     def enqueue(self, owner, prepared, model_version, max_pending=8, *, screen_input=None):
@@ -86,11 +105,12 @@ class TaskStore:
 
     def _enqueue(self, owner, prepared, model_version, kind, max_pending, *, screen_input=None):
         task_id = uuid.uuid4().hex
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            if db.execute("SELECT count(*) FROM recognition_jobs WHERE status IN ('queued','running')").fetchone()[0] >= max_pending:
+        with self.cursor(lock_queue=True) as cursor:
+            pending = self.execute(cursor, "SELECT COUNT(*) AS total FROM recognition_jobs "
+                                            "WHERE status IN ('queued','running')").fetchone()['total']
+            if pending >= max_pending:
                 raise QueueFull()
-            db.execute('''INSERT INTO recognition_jobs
+            self.execute(cursor, '''INSERT INTO recognition_jobs
                 (id,owner_hash,kind,status,created_at,model_version,preprocessing_version,input_json,
                  pixels,weights_json,preview,screen_input)
                 VALUES (?,?,?,'queued',?,?,?,?,?,?,?,?)''',
@@ -99,22 +119,26 @@ class TaskStore:
                  json.dumps(prepared.weights) if kind == 'classify' else None,prepared.preview,screen_input))
         return task_id
 
-    def recover_interrupted(self):
-        with self.connect() as db:
-            db.execute("""UPDATE recognition_jobs SET status='failed',finished_at=?,error_code='PROCESS_RESTARTED',
+    def recover_interrupted(self, *, connect=None):
+        with self.cursor(lock_queue=True, connect=connect) as cursor:
+            self.execute(cursor, """UPDATE recognition_jobs SET status='failed',finished_at=?,error_code='PROCESS_RESTARTED',
                 pixels=NULL,weights_json=NULL,screen_input=NULL WHERE status IN ('queued','running')""", (now(),))
 
-    def claim(self):
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT * FROM recognition_jobs WHERE status='queued' ORDER BY rowid LIMIT 1").fetchone()
+    def requeue_running(self, *, connect=None):
+        with self.cursor(lock_queue=True, connect=connect) as cursor:
+            cursor.execute("UPDATE recognition_jobs SET status='queued' WHERE status='running'")
+
+    def claim(self, *, connect=None):
+        with self.cursor(lock_queue=True, connect=connect) as cursor:
+            row = self.execute(cursor, "SELECT * FROM recognition_jobs WHERE status='queued' "
+                                       f"ORDER BY {self.queue_order} LIMIT 1").fetchone()
             if row:
-                db.execute("UPDATE recognition_jobs SET status='running' WHERE id=?", (row['id'],))
+                self.execute(cursor, "UPDATE recognition_jobs SET status='running' WHERE id=?", (row['id'],))
             return row
 
-    def finish(self, task_id, result=None, error=None, *, screening=None):
-        with self.connect() as db:
-            db.execute('''UPDATE recognition_jobs SET status=?,finished_at=?,result_json=?,error_code=?,screening_json=?,
+    def finish(self, task_id, result=None, error=None, *, screening=None, connect=None):
+        with self.cursor(connect=connect) as cursor:
+            self.execute(cursor, '''UPDATE recognition_jobs SET status=?,finished_at=?,result_json=?,error_code=?,screening_json=?,
                 pixels=NULL,weights_json=NULL,screen_input=NULL WHERE id=? AND status='running' ''',
                 ('failed' if error else 'completed', now(),
                  json.dumps(result, allow_nan=False) if result else None, error,
@@ -132,31 +156,33 @@ class TaskStore:
         return task
 
     def get(self, owner, task_id):
-        with self.connect() as db:
-            row = db.execute(f'SELECT {TASK_FIELDS} FROM recognition_jobs WHERE id=? AND owner_hash=?',
-                             (task_id,owner)).fetchone()
+        with self.cursor() as cursor:
+            row = self.execute(cursor, f'SELECT {TASK_FIELDS} FROM recognition_jobs WHERE id=? AND owner_hash=?',
+                               (task_id, owner)).fetchone()
             return self.public(row) if row else None
 
     def list(self, owner, page, page_size, kind='classify'):
-        with self.connect() as db:
-            total = db.execute('SELECT count(*) FROM recognition_jobs WHERE owner_hash=? AND kind=?', (owner,kind)).fetchone()[0]
-            rows = db.execute(f'SELECT {TASK_FIELDS} FROM recognition_jobs WHERE owner_hash=? AND kind=? '
-                              'ORDER BY rowid DESC LIMIT ? OFFSET ?',
-                              (owner,kind,page_size,(page-1)*page_size)).fetchall()
+        with self.cursor() as cursor:
+            total = self.execute(cursor, 'SELECT COUNT(*) AS total FROM recognition_jobs WHERE owner_hash=? AND kind=?',
+                                 (owner, kind)).fetchone()['total']
+            rows = self.execute(cursor, f'SELECT {TASK_FIELDS} FROM recognition_jobs WHERE owner_hash=? AND kind=? '
+                                        f'ORDER BY {self.queue_order} DESC LIMIT ? OFFSET ?',
+                                (owner, kind, page_size, (page - 1) * page_size)).fetchall()
             return dict(items=[self.public(r) for r in rows],total=total,page=page,pageSize=page_size)
 
     def image(self, owner, task_id):
-        with self.connect() as db:
-            row = db.execute('SELECT preview FROM recognition_jobs WHERE id=? AND owner_hash=?',(task_id,owner)).fetchone()
-            return bytes(row[0]) if row else None
+        with self.cursor() as cursor:
+            row = self.execute(cursor, 'SELECT preview FROM recognition_jobs WHERE id=? AND owner_hash=?',
+                               (task_id, owner)).fetchone()
+            return bytes(row['preview']) if row else None
 
     def delete(self, owner, task_id):
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT status FROM recognition_jobs WHERE id=? AND owner_hash=?',(task_id,owner)).fetchone()
+        with self.cursor(lock_queue=True) as cursor:
+            row = self.execute(cursor, 'SELECT status FROM recognition_jobs WHERE id=? AND owner_hash=?',
+                               (task_id, owner)).fetchone()
             if row is None:
                 return 'missing'
-            if row[0] in ('queued','running'):
+            if row['status'] in ('queued', 'running'):
                 return 'busy'
-            db.execute('DELETE FROM recognition_jobs WHERE id=? AND owner_hash=?',(task_id,owner))
+            self.execute(cursor, 'DELETE FROM recognition_jobs WHERE id=? AND owner_hash=?', (task_id, owner))
             return 'deleted'

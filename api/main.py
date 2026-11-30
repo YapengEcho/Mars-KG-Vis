@@ -11,6 +11,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
+from api.chart_cache import ChartCache
+from api.mysql_catalog import load_mysql_catalog
+from api.mysql_connection import MySQLConfig
+from api.mysql_recognition import MySQLTaskStore, MySQLWorkerLock
 from api.public_catalog import load_public_catalog, PUBLIC_IMAGES
 from api.sqlite_store import load_sqlite_catalog
 from api.catalog_query import Bounds, filter_records, parse_bbox
@@ -92,11 +96,20 @@ def create_app(catalog_path: str | Path | None = None, *, database_path: str | P
     selected_database = database_path or (os.environ.get("MARS_DB_PATH") if catalog_path is None else None)
     configured_catalog = catalog_path or os.environ.get("MARS_CATALOG_PATH")
     selected_path = Path(configured_catalog).expanduser().resolve() if configured_catalog else None
+    catalog_url = os.environ.get('MARS_MYSQL_CATALOG_URL') if catalog_path is None and database_path is None else None
+    task_url = os.environ.get('MARS_MYSQL_RECOGNITION_URL') if recognition_database is None else None
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
-        if selected_database:
-            application.state.catalog = load_sqlite_catalog(Path(selected_database))
+        catalog_config = MySQLConfig.from_url(catalog_url) if catalog_url else None
+        task_config = MySQLConfig.from_url(task_url) if task_url else None
+        if catalog_config and task_config and catalog_config.location == task_config.location:
+            raise ValueError('Use separate MySQL schemas for the catalog and private recognition records.')
+        sqlite_catalog = load_sqlite_catalog(Path(selected_database)) if selected_database else None
+        if catalog_config:
+            application.state.catalog = load_mysql_catalog(catalog_config)
+        elif sqlite_catalog is not None:
+            application.state.catalog = sqlite_catalog
         elif selected_path:
             application.state.catalog = load_catalog(selected_path)
         else:
@@ -119,32 +132,43 @@ def create_app(catalog_path: str | Path | None = None, *, database_path: str | P
             from api.binary_screen import BinaryScreen
 
             screen = BinaryScreen(screen_manifest, device=os.environ.get('MARS_CLASSIFIER_DEVICE', 'cpu'))
-        task_database = recognition_database or os.environ.get('MARS_RECOGNITION_DB')
-        if model is not None and not task_database:
-            raise ValueError('Set MARS_RECOGNITION_DB for durable recognition records.')
+        task_database = None if task_config else recognition_database or os.environ.get('MARS_RECOGNITION_DB')
+        task_storage_configured = task_config is not None or bool(task_database)
+        if model is not None and not task_storage_configured:
+            raise ValueError('Set MARS_MYSQL_RECOGNITION_URL or MARS_RECOGNITION_DB for durable recognition records.')
         if task_database and selected_database and Path(task_database).resolve() == Path(selected_database).resolve():
             raise ValueError('Recognition records must use a database separate from the geological catalog.')
         detection_model = detector
         weights = os.environ.get('MARS_DETECTOR_WEIGHTS')
         if detection_model is None and weights:
-            if model is None or not task_database:
+            if model is None or not task_storage_configured:
                 raise ValueError('Configured detection needs a classifier and a private recognition database.')
             detection_model = YoloDetector(weights, os.environ.get('MARS_DETECTOR_SHA256', ''),
                 os.environ.get('MARS_DETECTOR_VERSION', ''), device=os.environ.get('MARS_DETECTOR_DEVICE', 'cpu'))
-        if detection_model is not None and (model is None or not task_database):
+        if detection_model is not None and (model is None or not task_storage_configured):
             raise ValueError('Configured detection needs a classifier and a private recognition database.')
+        if task_config:
+            store = MySQLTaskStore(task_config)
+        else:
+            store = TaskStore(task_database) if task_database else None
         worker = (
-            RecognitionWorker(TaskStore(task_database), model, detector=detection_model, binary_screen=screen)
-            if task_database else None
+            RecognitionWorker(store, model, detector=detection_model, binary_screen=screen,
+                              worker_lock=MySQLWorkerLock(task_config) if task_config else None)
+            if store else None
         )
         application.state.recognition = worker
-        if worker:
-            worker.start()
+        redis_url = os.environ.get('MARS_REDIS_URL')
+        chart_cache = ChartCache(redis_url, application.state.catalog) if redis_url else None
+        application.state.chart_cache = chart_cache
         try:
+            if worker:
+                worker.start()
             yield
         finally:
             if worker:
                 worker.close()
+            if chart_cache:
+                chart_cache.close()
 
     application = FastAPI(
         title="Mars API",
@@ -217,8 +241,13 @@ def create_app(catalog_path: str | Path | None = None, *, database_path: str | P
 
         if version is not None and catalog.version != version:
             raise HTTPException(status_code=409, detail="The requested catalogue version has changed.")
+        cache = request.app.state.chart_cache
+        if cache:
+            image = cache.render(chart, type, lambda: render_catalog_chart(catalog, chart, type))
+        else:
+            image = render_catalog_chart(catalog, chart, type)
         return Response(
-            render_catalog_chart(catalog, chart, type),
+            image,
             media_type="image/png",
             headers={"Cache-Control": "public, max-age=300"},
         )
