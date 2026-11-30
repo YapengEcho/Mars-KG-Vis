@@ -271,6 +271,47 @@ def write_csv(path: Path, rows: list[dict[str, Any]], fields: list[str]) -> None
         writer.writerows(rows)
 
 
+RETRIEVAL_KIND = {"type": "type_intro", "comparison": "compare", "case": "case"}
+
+
+def retrieval_docs(
+    content: dict[str, Any], blocks: list[dict[str, str]]
+) -> list[dict[str, Any]]:
+    """Shape the search blocks the way `api/agent/retrieval.load_docs` expects.
+
+    The Agent side needs a JSON object with a ``docs`` list of
+    ``doc_id/doc_type/title/text/slide_ids/source_title/source_url``; the page side
+    reads the same blocks straight from the bundle. Keeping both from one export is
+    what makes the content version mean the same thing on both ends.
+    """
+    cases = {case["id"]: case for case in content["cases"]}
+    slides_of_type: dict[str, list[str]] = {}
+    for case in content["cases"]:
+        slides_of_type.setdefault(case["type"], []).append(case["landslideId"])
+    source = content["sourceDocument"]
+    docs: list[dict[str, Any]] = []
+    for block in blocks:
+        doc = {
+            "doc_id": block["id"],
+            "doc_type": RETRIEVAL_KIND.get(block["kind"], block["kind"]),
+            "title": block["title"],
+            "text": block["text"],
+            "slide_ids": [],
+            "source_title": source["title"],
+            "source_url": source["url"],
+            "content_version": content["version"],
+        }
+        if block["kind"] == "case":
+            case = cases.get(block["id"])
+            if case is not None:
+                doc["slide_ids"] = [case["landslideId"]]
+                doc["case_type"] = case["type"]
+        elif block["kind"] == "type":
+            doc["slide_ids"] = slides_of_type.get(block["id"].removeprefix("type-"), [])
+        docs.append(doc)
+    return docs
+
+
 def export(
     content_path: Path,
     out: Path,
@@ -285,6 +326,7 @@ def export(
     cases = case_rows(content, catalog, samples)
     citations = citation_rows(content)
     blocks = search_blocks(content, samples)
+    docs = retrieval_docs(content, blocks)
     joined = {
         **content,
         "cases": [
@@ -321,6 +363,24 @@ def export(
     with (out / "atlas-search.jsonl").open("w", encoding="utf-8", newline="\n") as handle:
         for block in blocks:
             handle.write(json.dumps(block, ensure_ascii=False) + "\n")
+    source_document = content["sourceDocument"]
+    (out / "atlas-retrieval.json").write_text(
+        json.dumps(
+            {
+                "version": content["version"],
+                "source": {
+                    "id": source_document["id"],
+                    "title": source_document["title"],
+                    "url": source_document["url"],
+                },
+                "docs": docs,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     (out / "atlas-limits.md").write_text(
         "# 判读限制\n\n" + "\n".join(f"{i}. {text}" for i, text in enumerate(content["limits"], 1)) + "\n",
         encoding="utf-8",
@@ -336,6 +396,7 @@ def export(
         "limits": len(content["limits"]),
         "citations": len(citations),
         "searchBlocks": len(blocks),
+        "retrievalDocs": len(docs),
         "byType": {
             kind: sum(1 for case in content["cases"] if case["type"] == kind) for kind in TYPES
         },

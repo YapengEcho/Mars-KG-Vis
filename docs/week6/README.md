@@ -119,3 +119,5 @@ cd android
 $env:JAVA_HOME = "C:\dev\jdk21"
 .\gradlew.bat assembleDebug
 ```
+
+> 内容版本核对（滕佳杰，本周）：五端版本怎么查、结论与脚本说明见 `docs/week6/cross-client-version.md`，报告见 `docs/week6/content-version.md`。
