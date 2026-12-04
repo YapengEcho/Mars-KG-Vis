@@ -1,7 +1,31 @@
 import { describe, expect, it } from 'vitest'
-import { ctxBounds, ctxKey, globeView, nativeZoomDistance, tilesInView } from './ctxTiles'
+import {
+  ctxAncestor,
+  ctxBounds,
+  ctxKey,
+  ctxPreviewLevels,
+  ctxResolutionMeters,
+  globeView,
+  nativeZoomDistance,
+  tilesInView,
+} from './ctxTiles'
 
 describe('CTX geographic pyramid', () => {
+  it('refines the same footprint from regional imagery to native CTX sampling', () => {
+    const tile = { level: 12, row: 2159, col: 2231 }
+    expect(ctxPreviewLevels(12).map((level) => ctxKey(ctxAncestor(tile, level)))).toEqual([
+      '2/2/2',
+      '6/33/34',
+      '9/269/278',
+      '12/2159/2231',
+    ])
+    expect(ctxPreviewLevels(0)).toEqual([0])
+    expect(ctxPreviewLevels(6)).toEqual([2, 6])
+    expect(ctxPreviewLevels(8)).toEqual([2, 6, 8])
+    expect(ctxResolutionMeters(12)).toBeCloseTo(5.09, 2)
+    expect(ctxResolutionMeters(11)).toBe(2 * ctxResolutionMeters(12))
+  })
+
   it('matches a real V01 tile in the western and southern hemispheres', () => {
     const tile = { level: 10, row: 539, col: 557 }
     const box = ctxBounds(tile)
