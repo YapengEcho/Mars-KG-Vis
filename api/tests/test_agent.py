@@ -186,6 +186,7 @@ def test_common_chat_requests_use_the_catalog_without_a_model(monkeypatch):
     assert reply("你好！").status == "ok"
     for question in (
         "帮我找到505号滑坡", "滑坡505在哪里？", "请查一下滑坡编号５０５。", "帮我定位到 #505",
+        "请在地图上定位505号滑坡", "帮我在火星球上定位到 #505",
     ):
         response = reply(question)
         assert response.status == "ok"
@@ -200,6 +201,7 @@ def test_common_chat_requests_use_the_catalog_without_a_model(monkeypatch):
     assert [item.id for item in reply("流动型滑坡有哪些？").records] == ["ls_0505"]
     monkeypatch.setattr(llm, "is_configured", lambda: False)
     assert reply("505号滑坡可能是怎么形成的？").status == "llm_unavailable"
+    assert reply("请在地图上定位505号滑坡后解释它的成因").status == "llm_unavailable"
 
 
 def test_openai_key_is_not_sent_to_default_deepseek_host(monkeypatch):

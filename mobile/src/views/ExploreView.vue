@@ -16,6 +16,8 @@ import {
 import { useRoute } from 'vue-router'
 import MarsGlobe from '../components/MarsGlobe.vue'
 import type { CtxState } from '../lib/ctxSurface'
+import { ctxResolutionMeters } from '../lib/ctxTiles'
+import { globeScales, type GlobeScale } from '../lib/globeScales'
 import { atlas } from '../stores/atlas'
 import { filterSlides, findSlide, nearestSlide, neighborsOf } from '../lib/catalog'
 import { parseSlideGeometry, type Ring } from '../lib/geometry'
@@ -39,6 +41,19 @@ const focusNote = ref('')
 const requestedPage = ref(0)
 const basemap = ref<'loading' | 'ready' | 'fallback'>('loading')
 const imagery = ref<CtxState>('off')
+const currentScale = ref<GlobeScale>('global')
+const displayedLevel = ref<number | null>(null)
+function showImageryState(state: CtxState, level: number | null): void {
+  imagery.value = state
+  displayedLevel.value = level
+}
+const sampling = computed(() => {
+  if (displayedLevel.value === null) return ''
+  const meters = ctxResolutionMeters(displayedLevel.value)
+  return meters >= 1000
+    ? `约 ${(meters / 1000).toFixed(1)} km/像素`
+    : `约 ${Math.round(meters)} m/像素`
+})
 const imageryNotes: Record<Exclude<CtxState, 'off'>, string> = {
   loading: '正在加载 CTX 影像…',
   ready: 'CTX 轨道影像',
@@ -257,8 +272,24 @@ async function locateCoordinate() {
     </div>
     <div ref="mapStage" class="globe-stage" :class="{ 'has-ctx': imagery !== 'off' }">
       <div class="globe-topline">
-        <span>{{ type ? typeInfo[type].name : imagery === 'off' ? '全球视野' : '局部视野' }}</span>
-        <span v-if="atlas.state.catalog.mode === 'demo'">演示数据</span>
+        <div
+          v-if="globe?.supportsImagery"
+          class="scale-switch"
+          role="group"
+          aria-label="球面影像尺度"
+        >
+          <button
+            v-for="scale in globeScales"
+            :key="scale.id"
+            type="button"
+            :aria-pressed="currentScale === scale.id"
+            @click="globe?.selectScale(scale.id)"
+          >
+            {{ scale.label }}
+          </button>
+        </div>
+        <span v-if="type">{{ typeInfo[type].name }}</span>
+        <span v-else-if="atlas.state.catalog.mode === 'demo'">演示数据</span>
       </div>
       <MarsGlobe
         ref="globe"
@@ -268,7 +299,8 @@ async function locateCoordinate() {
         :show-geometry="showGeometry"
         @select="select"
         @basemap="basemap = $event"
-        @imagery="imagery = $event"
+        @imagery="showImageryState"
+        @scale="currentScale = $event"
       />
       <div class="globe-tools">
         <button class="icon-button" aria-label="放大火星球" @click="globe?.zoomIn()">
@@ -329,20 +361,20 @@ async function locateCoordinate() {
         <button type="submit" class="secondary-button">定位</button>
         <p v-if="coordinateNote" class="coordinate-note" role="status">{{ coordinateNote }}</p>
       </form>
-      <div class="globe-footer" :class="{ 'shows-ctx': imagery !== 'off' }" :data-imagery="imagery">
+      <div
+        class="globe-footer"
+        :class="{ 'shows-ctx': imagery !== 'off' }"
+        :data-imagery="imagery"
+        :data-imagery-level="displayedLevel"
+      >
         <template v-if="imagery === 'off'">
           <span>{{ basemapNote }}</span>
-          <button
-            v-if="globe?.supportsImagery"
-            type="button"
-            class="ctx-action"
-            @click="globe?.showImagery()"
-          >
-            查看 CTX 影像
-          </button>
         </template>
         <template v-else>
           <span role="status">{{ imageryNotes[imagery] }}</span>
+          <span v-if="sampling" class="ctx-sampling" title="当前已显示瓦片的南北向采样间距">{{
+            sampling
+          }}</span>
           <button
             v-if="imagery === 'partial' || imagery === 'unavailable'"
             type="button"
@@ -493,6 +525,44 @@ async function locateCoordinate() {
 </template>
 
 <style scoped>
+.scale-switch {
+  display: inline-flex;
+  align-self: start;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  pointer-events: auto;
+}
+.scale-switch button {
+  min-height: 36px;
+  padding: 0 11px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+}
+.scale-switch button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--color-accent-ink);
+  font-weight: 650;
+}
+.scale-switch button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ctx-sampling {
+  font-variant-numeric: tabular-nums;
+}
+@media (pointer: coarse) {
+  .scale-switch button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
 .has-ctx .globe-topline span,
 .has-ctx :deep(.globe-coordinate) {
   background: rgb(15 13 11 / 84%);
@@ -531,6 +601,20 @@ async function locateCoordinate() {
   font-size: 11px;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+@media (max-width: 620px) {
+  .has-ctx :deep(.globe-coordinate) {
+    top: 56px;
+    bottom: auto;
+    left: 0;
+    right: auto;
+  }
+  .has-ctx .globe-geometry-status {
+    bottom: 62px;
+    background: var(--surface);
+    color: var(--text-secondary);
+    padding: 2px 6px;
+  }
 }
 .explore-actions {
   display: inline-flex;
