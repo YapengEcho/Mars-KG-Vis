@@ -1,25 +1,32 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   Crosshair,
+  Layers2,
+  Link2,
   LocateFixed,
   MapPin,
   Minus,
   Plus,
   Search,
-  Shapes,
   X,
 } from '@lucide/vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import MarsGlobe from '../components/MarsGlobe.vue'
 import type { CtxState } from '../lib/ctxSurface'
 import { ctxResolutionMeters } from '../lib/ctxTiles'
-import { globeScales, type GlobeScale } from '../lib/globeScales'
+import {
+  formatGlobeSnapshot,
+  globeScales,
+  parseGlobeSnapshot,
+  type GlobeScale,
+} from '../lib/globeScales'
 import { atlas } from '../stores/atlas'
-import { filterSlides, findSlide, nearestSlide, neighborsOf } from '../lib/catalog'
+import { filterSlides, findSlide, nearestSlide, neighborsOf, parseSlideType } from '../lib/catalog'
+import { catalogCellAt, formatCatalogCell, parseCatalogCell } from '../lib/catalogGrid'
 import { parseSlideGeometry, type Ring } from '../lib/geometry'
 import { apiBase, fetchSlideGeometry } from '../services/api'
 import { formatMarsCoordinate, isMarsCoordinate } from '../lib/marsCoordinates'
@@ -31,9 +38,15 @@ const formatCount = new Intl.NumberFormat('zh-CN').format
 const overlapDegrees = 1.5
 /** A coordinate within this distance is treated as "at" the nearest record. */
 const coordinateMatchKm = 500
-const query = ref('')
-const type = ref<SlideType | ''>('')
 const route = useRoute()
+const router = useRouter()
+const query = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const type = computed(() => parseSlideType(route.query.type))
+const cell = computed(() => parseCatalogCell(route.query.cell))
+const filters = computed(() => ({
+  type: type.value || undefined,
+  cell: cell.value === null ? undefined : String(cell.value),
+}))
 const globe = ref<InstanceType<typeof MarsGlobe>>()
 const mapStage = ref<HTMLElement>()
 const focusedId = ref('')
@@ -61,7 +74,14 @@ const imageryNotes: Record<Exclude<CtxState, 'off'>, string> = {
   unavailable: 'CTX 影像暂未载入，显示全球底图',
   outside: '此处超出 CTX 拼接图覆盖范围',
 }
-const showGeometry = ref(true)
+const showGeometry = computed(() => route.query.boundary !== 'off')
+const showCtx = ref(route.query.ctx !== 'off')
+const showPoints = ref(route.query.points !== 'off')
+const layersOpen = ref(false)
+const shareNotice = ref('')
+const shareFallback = ref('')
+const shareField = ref<HTMLInputElement>()
+let shareTimer: ReturnType<typeof setTimeout> | undefined
 const coordinateOpen = ref(false)
 const longitudeInput = ref('')
 const latitudeInput = ref('')
@@ -72,7 +92,12 @@ const neighborIndex = ref(-1)
 const geometryRing = ref<Ring | null>(null)
 const geometryState = ref<'idle' | 'loading' | 'ready' | 'blocked' | 'missing' | 'offline'>('idle')
 let geometryRequest = 0
-const matches = computed(() => filterSlides(atlas.state.catalog.records, query.value, type.value))
+const matches = computed(() => {
+  const filtered = filterSlides(atlas.state.catalog.records, query.value, type.value)
+  return cell.value === null
+    ? filtered
+    : filtered.filter((record) => catalogCellAt(record) === cell.value)
+})
 const pageCount = computed(() => Math.max(1, Math.ceil(matches.value.length / pageSize)))
 const page = computed(() => Math.min(requestedPage.value, pageCount.value - 1))
 const pageStart = computed(() => page.value * pageSize)
@@ -104,13 +129,14 @@ const geometryLabel = computed(() => {
     offline: '边界几何：未连接数据服务',
   }[geometryState.value]
 })
-watch([query, type], () => {
+watch([query, type, cell], () => {
   requestedPage.value = 0
-  focusNote.value = ''
+  if (focusedId.value && !matches.value.some((record) => record.id === focusedId.value))
+    clearFocus()
 })
 watch(
-  focusedId,
-  async (id) => {
+  [focusedId, () => atlas.state.catalog.mode],
+  async ([id, mode]) => {
     geometryRequest += 1
     const request = geometryRequest
     geometryRing.value = null
@@ -118,7 +144,7 @@ watch(
       geometryState.value = 'idle'
       return
     }
-    if (atlas.state.catalog.mode === 'reference') {
+    if (mode === 'reference') {
       geometryState.value = 'blocked'
       return
     }
@@ -155,44 +181,84 @@ function revealRecord(id: string): void {
   const index = matches.value.findIndex((record) => record.id === id)
   if (index >= 0) requestedPage.value = Math.floor(index / pageSize)
 }
-function applyFocus(record: Slide, note?: string): void {
+function applyFocus(record: Slide, note?: string, move = true): void {
   focusedId.value = record.id
   focusNote.value = note ?? `已定位 ${record.name}`
   neighbors.value = neighborsOf(matches.value, record.id, overlapDegrees)
   neighborIndex.value = -1
-  globe.value?.focusPoint(record.id)
+  if (move) globe.value?.focusPoint(record.id)
   revealRecord(record.id)
 }
-/**
- * Filters reset the directory to the first page, and that watcher runs after
- * the caller. Wait for it before revealing a record that may sit deeper.
- */
-async function resetFiltersForFocus(): Promise<void> {
-  if (!query.value && !type.value) return
-  query.value = ''
-  type.value = ''
-  await nextTick()
-}
 async function focusFromRoute() {
+  const view = parseGlobeSnapshot(route.query.view)
   const key = route.query.focus
-  if (typeof key !== 'string' || !key.trim()) return
-  const record = findSlide(atlas.state.catalog.records, key)
-  if (!record) {
-    focusNote.value = atlas.state.loading
-      ? `正在加载目录，稍后定位编号 ${key}`
-      : `未找到编号 ${key}，请确认目录来源`
-    return
+  if (!view && cell.value !== null) globe.value?.focusCell(cell.value)
+  if (typeof key === 'string' && key.trim()) {
+    const record = findSlide(atlas.state.catalog.records, key)
+    if (
+      record &&
+      (!type.value || record.type === type.value) &&
+      (cell.value === null || catalogCellAt(record) === cell.value)
+    ) {
+      if (query.value && !matches.value.some((point) => point.id === record.id)) {
+        query.value = ''
+        await nextTick()
+        if (route.query.focus !== key) return
+      }
+      applyFocus(record, undefined, view === null)
+    } else {
+      clearFocus()
+      focusNote.value = record
+        ? `编号 ${key} 不在当前筛选范围`
+        : atlas.state.loading
+          ? `正在加载目录，稍后定位编号 ${key}`
+          : `未找到编号 ${key}，请确认目录来源`
+    }
+  } else {
+    clearFocus()
   }
-  await resetFiltersForFocus()
-  applyFocus(record)
+  if (view) globe.value?.restoreView(view)
 }
-watch(() => route.fullPath, focusFromRoute)
-watch(() => [atlas.state.loading, atlas.state.catalog.version], focusFromRoute)
-onMounted(async () => {
-  await focusFromRoute()
-  if (!route.query.focus && atlas.state.catalog.records[0])
+watch(
+  [
+    () => route.query.focus,
+    () => route.query.view,
+    cell,
+    () => globe.value?.supportsImagery,
+    () => atlas.state.catalog.version,
+    () => atlas.state.loading,
+  ],
+  focusFromRoute,
+  { flush: 'post' },
+)
+onMounted(() => {
+  void focusFromRoute()
+  if (
+    !route.query.focus &&
+    !route.query.view &&
+    cell.value === null &&
+    atlas.state.catalog.records[0]
+  )
     globe.value?.focusPoint(atlas.state.catalog.records[0].id)
 })
+watch(
+  () => route.query.ctx,
+  (value) => {
+    showCtx.value = value !== 'off'
+  },
+)
+watch(
+  () => route.query.points,
+  (value) => {
+    showPoints.value = value !== 'off'
+  },
+)
+watch(
+  () => route.query.q,
+  (value) => {
+    query.value = typeof value === 'string' ? value : ''
+  },
+)
 function select(id: string) {
   const record = matches.value.find((item) => item.id === id)
   if (record) applyFocus(record)
@@ -210,24 +276,85 @@ function cycleNeighbor() {
   globe.value?.focusPoint(next.id)
   revealRecord(next.id)
 }
-function reset() {
+function clearFocus() {
   focusedId.value = ''
   focusNote.value = ''
   neighbors.value = []
   neighborIndex.value = -1
+}
+function reset() {
+  clearFocus()
   globe.value?.resetView()
+  if (route.query.focus || route.query.view || cell.value !== null) {
+    void router.replace({
+      query: { ...route.query, focus: undefined, view: undefined, cell: undefined },
+    })
+  }
 }
 function turnPage(direction: number) {
   requestedPage.value = Math.max(0, Math.min(page.value + direction, pageCount.value - 1))
 }
 function clearFilters() {
   query.value = ''
-  type.value = ''
+  void router.replace({ query: { ...route.query, type: undefined, cell: undefined, q: undefined } })
 }
+function toggleType(next: SlideType | '') {
+  const newType = next === type.value ? '' : next
+  const routedRecord =
+    typeof route.query.focus === 'string'
+      ? findSlide(atlas.state.catalog.records, route.query.focus)
+      : undefined
+  const focus = !newType || routedRecord?.type === newType ? route.query.focus : undefined
+  void router.replace({ query: { ...route.query, type: newType || undefined, focus } })
+}
+function clearCell() {
+  void router.replace({ query: { ...route.query, cell: undefined } })
+}
+function toggleLayers() {
+  layersOpen.value = !layersOpen.value
+  coordinateOpen.value = false
+}
+function toggleCoordinates() {
+  coordinateOpen.value = !coordinateOpen.value
+  layersOpen.value = false
+}
+async function shareView() {
+  const view = globe.value?.getView()
+  if (!view) return
+  const target = router.resolve({
+    path: '/',
+    query: {
+      ...filters.value,
+      q: query.value.trim() || undefined,
+      view: formatGlobeSnapshot(view),
+      focus: focusedId.value || undefined,
+      ctx: showCtx.value ? undefined : 'off',
+      points: showPoints.value ? undefined : 'off',
+      boundary: showGeometry.value ? undefined : 'off',
+    },
+  })
+  const link = new URL(target.href, window.location.href).href
+  try {
+    await navigator.clipboard.writeText(link)
+    shareFallback.value = ''
+    shareNotice.value = '已复制当前视图链接'
+    clearTimeout(shareTimer)
+    shareTimer = setTimeout(() => {
+      shareNotice.value = ''
+    }, 3500)
+  } catch {
+    shareFallback.value = link
+    shareNotice.value = ''
+    await nextTick()
+    shareField.value?.focus()
+    shareField.value?.select()
+  }
+}
+onBeforeUnmount(() => clearTimeout(shareTimer))
 function clearCoordinateNote() {
   coordinateNote.value = ''
 }
-async function locateCoordinate() {
+function locateCoordinate() {
   const longitude = Number(longitudeInput.value)
   const latitude = Number(latitudeInput.value)
   if (
@@ -239,7 +366,7 @@ async function locateCoordinate() {
     return
   }
   coordinateNote.value = ''
-  const near = nearestSlide(atlas.state.catalog.records, longitude, latitude)
+  const near = nearestSlide(matches.value, longitude, latitude)
   globe.value?.focusCoordinate(longitude, latitude)
   if (!near || near.distanceKm > coordinateMatchKm) {
     focusedId.value = ''
@@ -247,16 +374,16 @@ async function locateCoordinate() {
     neighborIndex.value = -1
     focusNote.value = `已定位坐标 ${formatMarsCoordinate({ longitude, latitude })}`
     coordinateNote.value = near
-      ? `坐标 ${coordinateMatchKm} km 内没有目录记录（最近约 ${Math.round(near.distanceKm)} km）。`
-      : '当前目录没有可比较的记录。'
+      ? `坐标 ${coordinateMatchKm} km 内没有匹配记录（最近约 ${Math.round(near.distanceKm)} km）。`
+      : '当前筛选没有可比较的记录。'
     return
   }
-  await resetFiltersForFocus()
   applyFocus(
     near.slide,
     `坐标 ${formatMarsCoordinate({ longitude, latitude })} 最近记录 ${
       near.slide.sourceId ?? near.slide.id
     } · 约 ${Math.round(near.distanceKm)} km`,
+    false,
   )
 }
 </script>
@@ -267,7 +394,9 @@ async function locateCoordinate() {
         <h1>探索火星</h1>
       </div>
       <div class="explore-actions">
-        <RouterLink class="secondary-button" to="/statistics">目录统计</RouterLink>
+        <RouterLink class="secondary-button" :to="{ path: '/statistics', query: filters }"
+          >目录统计</RouterLink
+        >
       </div>
     </div>
     <div ref="mapStage" class="globe-stage" :class="{ 'has-ctx': imagery !== 'off' }">
@@ -297,6 +426,8 @@ async function locateCoordinate() {
         :selected-id="focusedId"
         :geometry="geometryRing"
         :show-geometry="showGeometry"
+        :show-ctx="showCtx"
+        :show-points="showPoints"
         @select="select"
         @basemap="basemap = $event"
         @imagery="showImageryState"
@@ -308,26 +439,44 @@ async function locateCoordinate() {
         ><button class="icon-button" aria-label="缩小火星球" @click="globe?.zoomOut()">
           <Minus :size="20" /></button
         ><button
-          v-if="geometryState === 'ready'"
+          v-if="globe?.supportsImagery"
           class="icon-button"
-          :disabled="geometryState !== 'ready'"
-          aria-label="显示或隐藏当前记录的边界几何"
-          :aria-pressed="showGeometry"
-          :title="geometryLabel"
-          @click="showGeometry = !showGeometry"
+          aria-label="地图图层"
+          title="地图图层"
+          :aria-expanded="layersOpen"
+          @click="toggleLayers"
         >
-          <Shapes :size="19" /></button
+          <Layers2 :size="18" /></button
+        ><button
+          v-if="globe?.supportsImagery"
+          class="icon-button"
+          aria-label="复制当前视图"
+          title="复制当前视图"
+          @click="shareView"
+        >
+          <Link2 :size="18" /></button
         ><button
           class="icon-button"
           aria-label="按坐标定位"
           :aria-pressed="coordinateOpen"
-          @click="coordinateOpen = !coordinateOpen"
+          @click="toggleCoordinates"
         >
           <MapPin :size="19" /></button
         ><button class="icon-button" aria-label="复位火星球" @click="reset">
           <LocateFixed :size="19" />
         </button>
       </div>
+      <fieldset v-if="layersOpen" class="layer-panel">
+        <legend>地图图层</legend>
+        <label><input v-model="showCtx" type="checkbox" /> CTX 近景影像</label>
+        <label><input v-model="showPoints" type="checkbox" /> 滑坡点位</label>
+      </fieldset>
+      <div v-if="shareFallback" class="share-view-fallback">
+        <label for="share-map-link">当前视图链接</label>
+        <input id="share-map-link" ref="shareField" :value="shareFallback" readonly />
+        <button type="button" class="text-button" @click="shareFallback = ''">关闭</button>
+      </div>
+      <p v-else-if="shareNotice" class="share-view-notice" role="status">{{ shareNotice }}</p>
       <p
         v-if="focusedRecord && geometryState === 'ready'"
         class="globe-geometry-status"
@@ -421,17 +570,22 @@ async function locateCoordinate() {
           </button>
         </div>
         <div class="catalog-filters" role="group" aria-label="类型筛选">
-          <button type="button" :aria-pressed="!type" @click="type = ''">全部</button>
+          <button type="button" :aria-pressed="!type" @click="toggleType('')">全部</button>
           <button
             v-for="t in slideTypes"
             :key="t"
             type="button"
             :aria-pressed="type === t"
             :style="{ '--filter-color': typeInfo[t].color }"
-            @click="type = type === t ? '' : t"
+            @click="toggleType(t)"
           >
+            <span class="filter-dot" aria-hidden="true"></span>
             {{ typeInfo[t].name }}
           </button>
+        </div>
+        <div v-if="cell !== null" class="catalog-region">
+          <span>{{ formatCatalogCell(cell) }}</span>
+          <button type="button" class="text-button" @click="clearCell">清除范围</button>
         </div>
       </div>
       <div v-if="focusNote" class="catalog-focus">
@@ -459,7 +613,7 @@ async function locateCoordinate() {
         >
           <RouterLink
             class="catalog-record-link"
-            :to="{ name: 'catalog-record', params: { id: slide.id } }"
+            :to="{ name: 'catalog-record', params: { id: slide.id }, query: filters }"
             :aria-label="`查看${slide.name}详情`"
           >
             <span class="catalog-place">
@@ -525,6 +679,73 @@ async function locateCoordinate() {
 </template>
 
 <style scoped>
+.layer-panel,
+.share-view-fallback,
+.share-view-notice {
+  position: absolute;
+  z-index: 2;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+.layer-panel {
+  top: 50%;
+  right: 52px;
+  transform: translateY(-50%);
+  display: grid;
+  gap: var(--space-sm);
+  width: max-content;
+  max-width: calc(100% - 64px);
+  padding: var(--space-sm) var(--space-md);
+}
+.layer-panel legend {
+  padding-inline: 4px;
+  background: var(--surface);
+}
+.layer-panel label {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  gap: 8px;
+}
+.layer-panel input {
+  accent-color: var(--accent);
+}
+.share-view-fallback,
+.share-view-notice {
+  top: 58px;
+  left: 0;
+  max-width: calc(100% - 56px);
+  padding: var(--space-sm);
+}
+.share-view-fallback {
+  width: 280px;
+  display: grid;
+  gap: var(--space-xs);
+}
+.share-view-fallback input {
+  min-width: 0;
+}
+.catalog-region {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.filter-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 3px;
+  border-radius: 50%;
+  background: var(--filter-color);
+  vertical-align: 0.12em;
+}
 .scale-switch {
   display: inline-flex;
   align-self: start;
@@ -577,7 +798,7 @@ async function locateCoordinate() {
 }
 .globe-footer.shows-ctx {
   width: fit-content;
-  max-width: 100%;
+  max-width: calc(100% - 85px);
   padding: 4px 8px;
   background: rgb(15 13 11 / 88%);
   color: #f8f3eb;

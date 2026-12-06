@@ -2,33 +2,33 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ImagePlus, ScanLine, X } from '@lucide/vue'
+import { CTX_SERVICE } from '../lib/ctxTiles'
 import { fetchCapabilities } from '../services/api'
 import { submitDetection } from '../services/recognition'
 const route = useRoute()
 const router = useRouter()
-const available = ref(false)
-const serviceText = ref('正在检查检测服务…')
+const service = ref<'checking' | 'ready' | 'closed' | 'offline'>('checking')
 const file = ref<File | null>(null)
 const preview = ref('')
 const dimensions = ref<{ width: number; height: number } | null>(null)
 const imageValid = ref(true)
 const message = ref('')
 const busy = ref(false)
+const choosingSample = ref(false)
 const MAX_SIDE = 2048
 const MAX_PIXELS = 2048 * 2048
+// This public CTX mosaic tile includes inventory record 1374.
+const exampleTile = `${CTX_SERVICE}/tile/9/278/329`
 let active = true
+let sampleRequest: AbortController | undefined
 async function connect() {
-  serviceText.value = '正在检查检测服务…'
-  available.value = false
+  service.value = 'checking'
   try {
     const cap = await fetchCapabilities()
     if (!active) return
-    available.value = Boolean(cap?.detection.available)
-    serviceText.value = available.value
-      ? '检测服务已连接，结果需人工复核'
-      : (cap?.detection.reason ?? '检测服务未连接')
+    service.value = cap?.detection.available ? 'ready' : cap ? 'closed' : 'offline'
   } catch {
-    if (active) serviceText.value = '暂时无法连接检测服务'
+    if (active) service.value = 'offline'
   }
 }
 onMounted(connect)
@@ -79,8 +79,36 @@ function pick(event: Event) {
   clear()
   choose(selected)
 }
+async function loadSample() {
+  if (busy.value || choosingSample.value) return
+  clear()
+  choosingSample.value = true
+  const controller = new AbortController()
+  sampleRequest = controller
+  try {
+    const response = await fetch(exampleTile, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    })
+    if (!response.ok) throw new Error('CTX tile unavailable')
+    const blob = await response.blob()
+    if (!['image/png', 'image/jpeg'].includes(blob.type)) throw new Error('Invalid CTX tile')
+    if (active)
+      choose(
+        new File([blob], `CTX-1374.${blob.type === 'image/png' ? 'png' : 'jpg'}`, {
+          type: blob.type,
+        }),
+      )
+  } catch {
+    if (active) message.value = '公开 CTX 影像暂时无法加载，可以重试或选择本机裁图。'
+  } finally {
+    if (active) choosingSample.value = false
+    sampleRequest = undefined
+  }
+}
 async function submit() {
-  if (!file.value || !imageValid.value || !available.value || busy.value) return
+  if (!file.value || !imageValid.value || service.value !== 'ready' || busy.value) return
   busy.value = true
   message.value = ''
   try {
@@ -98,15 +126,25 @@ async function submit() {
 }
 onBeforeUnmount(() => {
   active = false
+  sampleRequest?.abort()
   clear()
 })
 </script>
 <template>
-  <div class="recognition-workspace">
+  <p v-if="service === 'checking'" role="status" class="service-status">正在检查检测服务…</p>
+  <div v-else-if="service !== 'ready'" class="detection-unavailable" role="status">
+    <h2>{{ service === 'closed' ? '本站暂未开放裁图检测' : '暂时无法连接检测服务' }}</h2>
+    <p>有裁好的单目标 CTX 影像，可以先用单图分类。</p>
+    <div class="detection-actions">
+      <RouterLink to="/recognize" class="primary-button">试试单图分类</RouterLink>
+      <button v-if="service === 'offline'" type="button" class="secondary-button" @click="connect">
+        重试连接
+      </button>
+    </div>
+  </div>
+  <div v-else class="recognition-workspace">
     <div class="upload-column">
-      <div class="service-status" role="status">
-        {{ serviceText }}<button v-if="!available" class="text-button" @click="connect">重试</button>
-      </div>
+      <div class="service-status" role="status">检测服务已连接</div>
       <label class="upload-area" :class="{ 'has-image': preview }">
         <img v-if="preview" :src="preview" alt="待检测图片预览" /><template v-else
           ><ImagePlus :size="34" :stroke-width="1.4" /><strong>选择 CTX 裁图</strong
@@ -116,7 +154,7 @@ onBeforeUnmount(() => {
           type="file"
           accept="image/png,image/jpeg"
           aria-label="选择待检测 CTX 裁图"
-          :disabled="busy"
+          :disabled="busy || choosingSample"
           @change="pick"
         />
       </label>
@@ -130,7 +168,7 @@ onBeforeUnmount(() => {
       </div>
       <button
         class="primary-button full-width"
-        :disabled="!available || !file || !imageValid || busy"
+        :disabled="!file || !imageValid || busy || choosingSample"
         @click="submit"
       >
         <ScanLine :size="18" />{{ busy ? '正在提交…' : '开始检测' }}
@@ -138,19 +176,52 @@ onBeforeUnmount(() => {
       <p v-if="message" role="alert" class="notice">{{ message }}</p>
     </div>
     <div class="sample-column">
+      <div class="section-heading">
+        <h2>公开 CTX 裁图</h2>
+        <a href="https://murray-lab.caltech.edu/CTX/" target="_blank" rel="noopener noreferrer"
+          >查看影像来源</a
+        >
+      </div>
+      <button
+        class="secondary-button"
+        type="button"
+        :disabled="busy || choosingSample"
+        @click="loadSample"
+      >
+        {{ choosingSample ? '正在加载影像…' : '载入 1374 号附近的裁图' }}
+      </button>
       <div class="section-heading"><h2>检测流程</h2></div>
       <ol class="detect-steps">
-        <li>上传整幅 CTX 裁图，先扫描候选框。</li>
-        <li>等待任务完成，约每秒查询一次。</li>
-        <li>点选候选框放大，查看逐框四类分数。</li>
+        <li>上传包含周围地貌的 CTX 裁图。</li>
+        <li>点选候选框，放大检查位置和分类结果。</li>
       </ol>
-      <p class="muted">
-        检测需整幅裁片，不能用单目标裁图代替。未检出表示阈值下没有保留框，不代表没有滑坡；结果需人工复核。
-      </p>
+      <p class="muted">未检出表示当前阈值下没有保留候选框。检测结果需人工复核。</p>
     </div>
   </div>
 </template>
 <style scoped>
+.detection-unavailable {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-sm);
+  padding: clamp(20px, 5vw, 32px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+.detection-unavailable h2,
+.detection-unavailable p {
+  margin: 0;
+}
+.detection-unavailable p {
+  color: var(--text-secondary);
+}
+.detection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
+}
 .detect-steps {
   margin: 0;
   padding-inline-start: 1.25em;

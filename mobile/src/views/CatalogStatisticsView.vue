@@ -1,11 +1,24 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import CatalogInsightCharts from '../components/CatalogInsightCharts.vue'
+import { parseSlideType } from '../lib/catalog'
+import { catalogCellAt, formatCatalogCell, parseCatalogCell } from '../lib/catalogGrid'
 import { apiBase } from '../services/api'
 import { atlas, byType } from '../stores/atlas'
 import { slideTypes, typeInfo, type SlideType } from '../types'
 
-const type = ref<SlideType | ''>('')
+const route = useRoute()
+const router = useRouter()
+const type = computed(() => parseSlideType(route.query.type))
+const cell = computed(() => parseCatalogCell(route.query.cell))
+const exploreTo = computed(() => ({
+  path: '/',
+  query: {
+    type: type.value || undefined,
+    cell: cell.value === null ? undefined : String(cell.value),
+  },
+}))
 type ChartKind = 'types' | 'latitude'
 const loadedPlots = reactive({ types: '', latitude: '' })
 const serverPlots = computed(() => {
@@ -13,7 +26,8 @@ const serverPlots = computed(() => {
     !apiBase ||
     import.meta.env.VITE_CATALOG_URL?.trim() ||
     atlas.state.loading ||
-    atlas.state.error
+    atlas.state.error ||
+    cell.value !== null
   )
     return { types: '', latitude: '' }
   const query = new URLSearchParams({ version: atlas.state.catalog.version })
@@ -34,7 +48,13 @@ function setPlotLoaded(kind: ChartKind, event: Event, loaded: boolean) {
   if (source === serverPlots.value[kind]) loadedPlots[kind] = loaded ? source : ''
 }
 
-const records = computed(() => atlas.state.catalog.records)
+const records = computed(() => {
+  const gridCell = cell.value
+  const catalog = atlas.state.catalog.records
+  return gridCell === null
+    ? catalog
+    : catalog.filter((record) => catalogCellAt(record) === gridCell)
+})
 const typeCounts = computed(() => byType(records.value))
 const current = computed(() =>
   type.value ? records.value.filter((slide) => slide.type === type.value) : records.value,
@@ -98,7 +118,15 @@ const donutFill = computed(() => {
 })
 
 function toggleType(code: SlideType) {
-  type.value = type.value === code ? '' : code
+  void router.replace({ query: { ...route.query, type: type.value === code ? undefined : code } })
+}
+
+function clearType() {
+  void router.replace({ query: { ...route.query, type: undefined } })
+}
+
+function clearCell() {
+  void router.replace({ query: { ...route.query, cell: undefined } })
 }
 
 function selectSector(event: MouseEvent) {
@@ -122,8 +150,14 @@ function selectSector(event: MouseEvent) {
         <p>{{ scope }}</p>
         <h1>滑坡目录统计</h1>
       </div>
-      <RouterLink class="secondary-button" to="/">返回火星球</RouterLink>
+      <RouterLink class="secondary-button" :to="exploreTo">
+        {{ type || cell !== null ? '在火星球查看' : '返回火星球' }}
+      </RouterLink>
     </header>
+    <div v-if="cell !== null" class="statistics-region">
+      <span>当前网格 {{ formatCatalogCell(cell) }}</span>
+      <button type="button" class="text-button" @click="clearCell">查看全球</button>
+    </div>
 
     <div class="stats-summary" aria-live="polite">
       <div>
@@ -149,7 +183,7 @@ function selectSector(event: MouseEvent) {
       <section class="stats-panel" aria-labelledby="type-chart-heading">
         <div class="stats-panel-heading">
           <h2 id="type-chart-heading">类型占比</h2>
-          <button v-if="type" class="text-button" type="button" @click="type = ''">清除筛选</button>
+          <button v-if="type" class="text-button" type="button" @click="clearType">清除筛选</button>
         </div>
         <div class="type-chart">
           <div
@@ -261,6 +295,14 @@ function selectSector(event: MouseEvent) {
 </template>
 
 <style scoped>
+.statistics-region {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin-bottom: var(--space-md);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
 .catalog-stats {
   width: min(100%, 1060px);
   margin-inline: auto;

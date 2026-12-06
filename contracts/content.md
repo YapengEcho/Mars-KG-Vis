@@ -1,6 +1,6 @@
 # 图鉴、案例、资料与资源接口
 
-版本：1，2026-11-09。目录API继续使用 `contracts/catalog.md` 的字段；本组接口读取同一个 `MARS_DB_PATH`，共用其 `dataMode` 和 `version`。图鉴文本版本另以 `contentVersion` 返回，不冒充目录坐标版本。
+目录 API 继续使用 `contracts/catalog.md` 的字段。资料接口优先读取 `MARS_CONTENT_DB_PATH`，也支持沿用 `MARS_DB_PATH`。`dataMode` 和 `version` 取自当前目录，图鉴正文版本通过 `contentVersion` 返回。
 
 |GET路径|用途|
 |---|---|
@@ -14,6 +14,8 @@
 |`/api/landslides/{id}/geometry?kind=polygon`|单个已登记的边界要素；`kind=point`读取点位|
 
 列表的分页上限100，非法类型或参数返回422；不存在或草稿案例返回404。未配置SQLite时，图鉴、案例、文献列表返回空集合，单条返回404，不把演示目录冒充真实案例。
+
+案例优先返回已登记的预览。目录记录已有公开影像地址时，案例也可以直接引用该地址。
 
 ## 内容导入
 

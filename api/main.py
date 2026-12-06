@@ -90,10 +90,12 @@ def query_bounds(bbox: str | None = Query(default=None, max_length=160)) -> Boun
 
 def create_app(catalog_path: str | Path | None = None, *, database_path: str | Path | None = None,
                asset_root: str | Path | None = None, classifier=None, binary_screen=None,
-               recognition_database: str | Path | None = None, detector=None) -> FastAPI:
+               recognition_database: str | Path | None = None, detector=None,
+               content_database_path: str | Path | None = None) -> FastAPI:
     if database_path is not None and catalog_path is not None:
         raise ValueError("Choose a catalog file or a database, not both")
     selected_database = database_path or (os.environ.get("MARS_DB_PATH") if catalog_path is None else None)
+    content_database = content_database_path or os.environ.get("MARS_CONTENT_DB_PATH") or selected_database
     configured_catalog = catalog_path or os.environ.get("MARS_CATALOG_PATH")
     selected_path = Path(configured_catalog).expanduser().resolve() if configured_catalog else None
     catalog_url = os.environ.get('MARS_MYSQL_CATALOG_URL') if catalog_path is None and database_path is None else None
@@ -118,7 +120,10 @@ def create_app(catalog_path: str | Path | None = None, *, database_path: str | P
         application.state.public_retriever = public_retriever
         application.state.retriever = build_retriever(public_retriever)
         application.state.tracer = TraceRecorder()
-        application.state.content_database = Path(selected_database).resolve() if selected_database else None
+        content_path = Path(content_database).expanduser().resolve(strict=True) if content_database else None
+        if content_path is not None and not content_path.is_file():
+            raise ValueError('The content database must be a SQLite file.')
+        application.state.content_database = content_path
         configured_root = asset_root or os.environ.get('MARS_ASSET_ROOT')
         application.state.asset_root = Path(configured_root).expanduser().resolve() if configured_root else None
         model = classifier
