@@ -29,7 +29,8 @@ const response = (body: unknown, status = 200) =>
 beforeEach(() => {
   memory.clear()
   vi.clearAllMocks()
-  vi.stubGlobal('sessionStorage', storage)
+  vi.stubGlobal('localStorage', storage)
+  vi.stubGlobal('sessionStorage', undefined)
   vi.stubGlobal('fetch', fetcher)
 })
 
@@ -184,6 +185,24 @@ describe('device-scoped recognition', () => {
     })
     await expect(submitRecognition(new File(['x'], 'x.png'))).rejects.toThrow('图片未提交')
     expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+  it('migrates a tab-scoped credential so history survives an app restart', async () => {
+    const key = 'mars-atlas:recognition-session:v1:http://127.0.0.1:8001'
+    const legacyMemory = new Map([[key, JSON.stringify(credential)]])
+    const legacy = {
+      getItem: (name: string) => legacyMemory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        legacyMemory.set(name, value)
+      },
+      removeItem: (name: string) => {
+        legacyMemory.delete(name)
+      },
+    }
+    vi.stubGlobal('sessionStorage', legacy)
+    fetcher.mockResolvedValueOnce(response({ items: [], total: 0 }))
+    await recognitionHistory()
+    expect(memory.get(key)).toBe(JSON.stringify(credential))
+    expect(legacyMemory.has(key)).toBe(false)
   })
   it('does not silently replace a rejected credential or lose its history', async () => {
     memory.set(
