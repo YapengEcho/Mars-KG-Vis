@@ -4,6 +4,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import realTextureUrl from '../assets/mars.webp'
 import { CtxSurface, type CtxState } from '../lib/ctxSurface'
+import { scaleAt, scaleDistance, type GlobeScale } from '../lib/globeScales'
 import {
   CTX_START_DISTANCE,
   GLOBE_FOV,
@@ -42,7 +43,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   select: [id: string]
   basemap: [state: 'loading' | 'ready' | 'fallback']
-  imagery: [state: CtxState]
+  imagery: [state: CtxState, displayedLevel: number | null]
+  scale: [scale: GlobeScale]
 }>()
 const host = ref<HTMLDivElement | null>(null)
 const failed = ref(false)
@@ -65,6 +67,8 @@ let ctxLayer: CtxSurface | undefined
 let viewWidth = 0
 let viewHeight = 0
 let nextTileCheck = 0
+let lastScale: GlobeScale = 'global'
+let zoomTransition: { from: number; to: number; start: number } | undefined
 let lastTileDistance = -1
 const lastTileDirection = new THREE.Vector3()
 const viewDirection = new THREE.Vector3()
@@ -334,6 +338,7 @@ function placeMarkers(scale: number): void {
 
 function flyTo(longitude: number, latitude: number): void {
   if (!camera) return
+  zoomTransition = undefined
   const direction = new THREE.Vector3(
     ...lonLatToCartesian(longitude, THREE.MathUtils.clamp(latitude, -89.9999, 89.9999)),
   )
@@ -410,6 +415,7 @@ function updateSelection(shouldFocus = true): void {
 
 function zoom(factor: number): void {
   if (!camera || !controls) return
+  zoomTransition = undefined
   focusAnimation = undefined
   camera.position.setLength(
     THREE.MathUtils.clamp(
@@ -427,16 +433,15 @@ function zoomIn(): void {
 function zoomOut(): void {
   zoom(camera && camera.position.length() < CTX_START_DISTANCE ? 1 / 0.6 : 1 / 0.84)
 }
-function showImagery(): void {
+function selectScale(scale: GlobeScale): void {
   if (!camera || !controls || failed.value) return
-  focusAnimation = undefined
-  if (selected.value) {
-    const { longitude, latitude } = selected.value
-    camera.position.set(
-      ...lonLatToCartesian(longitude, THREE.MathUtils.clamp(latitude, -89.9999, 89.9999)),
-    )
+  if (focusAnimation) {
+    camera.position.copy(focusAnimation.start).applyQuaternion(focusAnimation.turn)
+    focusAnimation = undefined
   }
-  camera.position.setLength(Math.max(controls.minDistance, 0.032))
+  const to = scaleDistance(scale, viewHeight, overviewPosition.length())
+  if (reducedMotion) camera.position.setLength(to)
+  else zoomTransition = { from: camera.position.length(), to, start: performance.now() }
   controls.update()
 }
 function retryImagery(): void {
@@ -444,6 +449,7 @@ function retryImagery(): void {
 }
 function resetView(): void {
   if (!camera) return
+  zoomTransition = undefined
   focusAnimation = undefined
   camera.position.copy(overviewPosition)
   controls?.target.set(0, 0, 0)
@@ -457,7 +463,7 @@ defineExpose({
   resetView,
   focusPoint,
   focusCoordinate,
-  showImagery,
+  selectScale,
   retryImagery,
   supportsImagery,
 })
@@ -469,6 +475,7 @@ function onKeydown(event: KeyboardEvent): void {
   else if (event.key === 'Home') resetView()
   else if (event.key.startsWith('Arrow')) {
     focusAnimation = undefined
+    zoomTransition = undefined
     const spherical = new THREE.Spherical().setFromVector3(camera.position)
     const step = 0.12 * globeView(spherical.radius).scale
     if (event.key === 'ArrowLeft') spherical.theta -= step
@@ -484,6 +491,11 @@ function onKeydown(event: KeyboardEvent): void {
 
 function onPointerDown(event: PointerEvent): void {
   pointerStart = { x: event.clientX, y: event.clientY }
+  focusAnimation = undefined
+}
+
+function cancelFlight(): void {
+  zoomTransition = undefined
   focusAnimation = undefined
 }
 
@@ -531,6 +543,11 @@ function resize(): void {
 function updateGlobeView(now: number): void {
   if (!camera || !renderCamera || !controls) return
   const distance = camera.position.length()
+  const currentScale = scaleAt(distance, viewHeight)
+  if (currentScale !== lastScale) {
+    lastScale = currentScale
+    emit('scale', currentScale)
+  }
   const view = globeView(distance)
   renderCamera.position.copy(camera.position).setLength(view.distance)
   renderCamera.quaternion.copy(camera.quaternion)
@@ -573,6 +590,13 @@ function animate(now: number): void {
     camera.position.copy(focusAnimation.start).applyQuaternion(focusRotation)
     if (progress === 1) focusAnimation = undefined
   }
+  if (zoomTransition) {
+    const { from, to, start } = zoomTransition
+    const t = Math.min(1, (now - start) / 650)
+    const eased = t * t * (3 - 2 * t)
+    camera.position.setLength(from * (to / from) ** eased)
+    if (t === 1) zoomTransition = undefined
+  }
   controls?.update()
   updateGlobeView(now)
   renderer.render(scene, renderCamera)
@@ -585,6 +609,7 @@ function resume(): void {
 }
 
 function onVisibilityChange(): void {
+  ctxLayer?.setPaused(document.hidden || !inView)
   if (document.hidden && frame) {
     cancelAnimationFrame(frame)
     frame = 0
@@ -594,6 +619,10 @@ function onVisibilityChange(): void {
 function updateMotionPreference(): void {
   reducedMotion = motionPreference?.matches ?? false
   if (controls) controls.enableDamping = !reducedMotion
+  if (reducedMotion && zoomTransition && camera) {
+    camera.position.setLength(zoomTransition.to)
+    zoomTransition = undefined
+  }
   if (reducedMotion && focusAnimation && camera) {
     camera.position.copy(focusAnimation.start).applyQuaternion(focusAnimation.turn)
     focusAnimation = undefined
@@ -604,7 +633,7 @@ function onContextLost(event: Event): void {
   event.preventDefault()
   failed.value = true
   ctxLayer?.dispose()
-  emit('imagery', 'off')
+  emit('imagery', 'off', null)
   emit('basemap', 'fallback')
   if (frame) cancelAnimationFrame(frame)
   frame = 0
@@ -628,6 +657,7 @@ onMounted(() => {
     renderCamera = camera.clone()
     camera.position.copy(overviewPosition)
     controls = new OrbitControls(camera, renderer.domElement)
+    controls.addEventListener('start', cancelFlight)
     controls.enablePan = false
     controls.enableDamping = true
     controls.dampingFactor = 0.09
@@ -643,7 +673,7 @@ onMounted(() => {
     renderer.domElement.addEventListener('pointerup', onPointerUp)
     renderer.domElement.addEventListener('webglcontextlost', onContextLost)
     addGlobe()
-    ctxLayer = new CtxSurface(scene, (state) => emit('imagery', state))
+    ctxLayer = new CtxSurface(scene, (state, level) => emit('imagery', state, level))
     rebuildMarkers()
     rebuildBoundary()
     updateSelection()
@@ -652,6 +682,7 @@ onMounted(() => {
     if ('IntersectionObserver' in window) {
       intersectionObserver = new IntersectionObserver((entries) => {
         inView = entries[0]?.isIntersecting ?? true
+        ctxLayer?.setPaused(document.hidden || !inView)
         if (!inView && frame) {
           cancelAnimationFrame(frame)
           frame = 0
@@ -683,6 +714,7 @@ onBeforeUnmount(() => {
   intersectionObserver?.disconnect()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   motionPreference?.removeEventListener('change', updateMotionPreference)
+  controls?.removeEventListener('start', cancelFlight)
   controls?.dispose()
   if (renderer) {
     renderer.domElement.removeEventListener('pointerdown', onPointerDown)

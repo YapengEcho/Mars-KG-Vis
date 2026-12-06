@@ -3,8 +3,10 @@ import {
   CTX_LATITUDE_LIMIT,
   CTX_SERVICE,
   GLOBE_RADIUS,
+  ctxAncestor,
   ctxBounds,
   ctxKey,
+  ctxPreviewLevels,
   type CtxTile,
 } from './ctxTiles'
 
@@ -20,7 +22,7 @@ function tileMesh(tile: CtxTile, image: HTMLImageElement): TileMesh {
   const north = Math.min(CTX_LATITUDE_LIMIT, b.north)
   const south = Math.max(-CTX_LATITUDE_LIMIT, b.south)
   const geometry = new THREE.SphereGeometry(
-    GLOBE_RADIUS + 0.0006,
+    GLOBE_RADIUS + 0.001,
     Math.max(3, Math.ceil(span / 2)),
     Math.max(2, Math.ceil((north - south) / 2)),
     deg(b.west + 90),
@@ -60,26 +62,58 @@ function disposeMesh(mesh: TileMesh) {
 /** A bounded, ephemeral tile cache. Unloaded areas keep the globe's base map. */
 export class CtxSurface {
   private group = new THREE.Group()
-  private cache = new Map<string, TileMesh>()
+  private cache = new Map<string, { tile: CtxTile; mesh: TileMesh }>()
   private requests = new Map<string, AbortController>()
-  private errors = new Set<string>()
-  private wanted = new Map<string, CtxTile>()
+  private errors = new Map<string, 'tile' | 'network'>()
+  private targets: CtxTile[] = []
+  private eligible = new Set<string>()
   private enabled = false
   private disposed = false
+  private paused = false
+  private offline = navigator.onLine === false
   private state: CtxState = 'off'
-  private report: (state: CtxState) => void
+  private centerLevel: number | null = null
+  private report: (state: CtxState, centerLevel: number | null) => void
 
-  constructor(scene: THREE.Scene, report: (state: CtxState) => void) {
+  constructor(scene: THREE.Scene, report: (state: CtxState, centerLevel: number | null) => void) {
     this.report = report
     scene.add(this.group)
+    window.addEventListener('offline', this.onConnectionChange)
+    window.addEventListener('online', this.onConnectionChange)
+  }
+
+  private onConnectionChange = () => {
+    this.offline = navigator.onLine === false
+    if (this.offline) {
+      for (const request of this.requests.values()) request.abort()
+    } else {
+      this.errors.clear()
+    }
+    this.refresh()
+  }
+
+  setPaused(paused: boolean) {
+    if (this.disposed || this.paused === paused) return
+    this.paused = paused
+    if (paused) {
+      for (const request of this.requests.values()) request.abort()
+    } else {
+      this.refresh()
+    }
   }
 
   update(active: boolean, tiles: CtxTile[]) {
     if (this.disposed) return
     this.enabled = active
-    this.wanted = new Map(tiles.map((tile) => [ctxKey(tile), tile]))
-    for (const [key, request] of this.requests) if (!this.wanted.has(key)) request.abort()
-    for (const key of this.errors) if (!this.wanted.has(key)) this.errors.delete(key)
+    this.targets = active ? tiles : []
+    this.eligible.clear()
+    for (const tile of this.targets) {
+      for (const level of ctxPreviewLevels(tile.level)) {
+        this.eligible.add(ctxKey(ctxAncestor(tile, level)))
+      }
+    }
+    for (const [key, request] of this.requests) if (!this.eligible.has(key)) request.abort()
+    for (const key of this.errors.keys()) if (!this.eligible.has(key)) this.errors.delete(key)
     this.refresh()
   }
 
@@ -89,37 +123,68 @@ export class CtxSurface {
   }
 
   private refresh() {
-    if (this.disposed) return
+    if (this.disposed || this.paused) return
     const visible = new Set<string>()
+    const pending = new Map<string, CtxTile>()
+    const incomplete = new Set<string>()
+    let centerLevel: number | null = null
     let ready = 0
-    for (const [key, tile] of this.wanted) {
-      if (this.cache.has(key)) {
-        ready++
-        visible.add(key)
-        continue
-      }
-      // Keep the closest resident parent visible while its children arrive.
-      let { level, row, col } = tile
-      while (level > 0) {
-        level--
-        row = Math.floor(row / 2)
-        col = Math.floor(col / 2)
-        const parent = ctxKey({ level, row, col })
-        if (this.cache.has(parent)) {
-          visible.add(parent)
+    for (const tile of this.targets) {
+      let bestLevel = -1
+      for (let level = tile.level; level >= 0; level--) {
+        const key = ctxKey(ctxAncestor(tile, level))
+        if (this.cache.has(key)) {
+          visible.add(key)
+          bestLevel = level
           break
         }
       }
-      if (this.requests.size < MAX_REQUESTS && !this.requests.has(key) && !this.errors.has(key))
-        void this.load(key, tile)
+      if (tile === this.targets[0] && bestLevel >= 0) centerLevel = bestLevel
+      if (bestLevel === tile.level) {
+        ready++
+        continue
+      }
+      incomplete.add(ctxKey(tile))
+      // On a cold jump, resolve one preview per footprint before requesting its
+      // next resolution. Adjacent detail tiles usually share that first image.
+      for (const level of ctxPreviewLevels(tile.level)) {
+        if (level <= bestLevel) continue
+        const candidate = ctxAncestor(tile, level)
+        const key = ctxKey(candidate)
+        const error = this.errors.get(key)
+        // A missing image can have valid children. A failed connection or a
+        // timed-out host should wait for retry instead of timing out at each LOD.
+        if (error === 'network') break
+        if (error === 'tile') continue
+        pending.set(key, candidate)
+        break
+      }
     }
-    for (const [key, mesh] of this.cache) mesh.visible = visible.has(key)
+    for (const [key, tile] of pending) {
+      if (this.offline || this.requests.size >= MAX_REQUESTS) break
+      if (!this.requests.has(key)) void this.load(key, tile)
+    }
+    // Zooming back out may ask for a level that the previous refinement skipped.
+    // Keep its on-screen children until the newly requested parent is present.
+    const targetLevel = this.targets[0]?.level
+    if (targetLevel !== undefined && incomplete.size) {
+      for (const [key, { tile, mesh }] of this.cache) {
+        if (visible.size >= MAX_CACHED) break
+        if (
+          mesh.visible &&
+          tile.level > targetLevel &&
+          incomplete.has(ctxKey(ctxAncestor(tile, targetLevel)))
+        )
+          visible.add(key)
+      }
+    }
+    for (const [key, { mesh }] of this.cache) mesh.visible = visible.has(key)
     for (const key of visible) {
-      const mesh = this.cache.get(key)!
+      const entry = this.cache.get(key)!
       this.cache.delete(key)
-      this.cache.set(key, mesh)
+      this.cache.set(key, entry)
     }
-    for (const [key, mesh] of this.cache) {
+    for (const [key, { mesh }] of this.cache) {
       if (this.cache.size <= MAX_CACHED) break
       if (!mesh.visible) {
         this.cache.delete(key)
@@ -128,14 +193,15 @@ export class CtxSurface {
     }
     let next: CtxState
     if (!this.enabled) next = 'off'
-    else if (!this.wanted.size) next = 'outside'
-    else if (ready === this.wanted.size) next = 'ready'
-    else if (!this.requests.size && this.errors.size)
+    else if (!this.targets.length) next = 'outside'
+    else if (ready === this.targets.length) next = 'ready'
+    else if (this.offline || (!this.requests.size && this.errors.size))
       next = visible.size ? 'partial' : 'unavailable'
     else next = 'loading'
-    if (this.state !== next) {
+    if (this.state !== next || this.centerLevel !== centerLevel) {
       this.state = next
-      this.report(next)
+      this.centerLevel = centerLevel
+      this.report(next, centerLevel)
     }
   }
 
@@ -144,30 +210,38 @@ export class CtxSurface {
     this.requests.set(key, controller)
     let timedOut = false
     const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return
       timedOut = true
       controller.abort()
     }, 12000)
     let objectUrl: string | undefined
+    let failure: 'tile' | 'network' = 'network'
     try {
       const response = await fetch(`${CTX_SERVICE}/tile/${key}`, {
         signal: controller.signal,
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
       })
+      if (controller.signal.aborted) return
+      if (response.status === 429 || response.status >= 500)
+        throw new Error('CTX service unavailable')
+      failure = 'tile'
       if (!response.ok || !response.headers.get('content-type')?.startsWith('image/'))
         throw new Error('Invalid CTX tile')
-      objectUrl = URL.createObjectURL(await response.blob())
+      const blob = await response.blob()
+      if (controller.signal.aborted) return
+      objectUrl = URL.createObjectURL(blob)
       const image = new Image()
       image.src = objectUrl
       await image.decode()
-      if (!controller.signal.aborted && !this.disposed && this.wanted.has(key)) {
+      if (!controller.signal.aborted && !this.disposed && this.eligible.has(key)) {
         const mesh = tileMesh(tile, image)
         this.group.add(mesh)
-        this.cache.set(key, mesh)
+        this.cache.set(key, { tile, mesh })
       }
     } catch {
-      if ((!controller.signal.aborted || timedOut) && !this.disposed && this.wanted.has(key))
-        this.errors.add(key)
+      if ((!controller.signal.aborted || timedOut) && !this.disposed && this.eligible.has(key))
+        this.errors.set(key, timedOut ? 'network' : failure)
     } finally {
       if (objectUrl) URL.revokeObjectURL(objectUrl)
       window.clearTimeout(timer)
@@ -178,8 +252,10 @@ export class CtxSurface {
 
   dispose() {
     this.disposed = true
+    window.removeEventListener('offline', this.onConnectionChange)
+    window.removeEventListener('online', this.onConnectionChange)
     for (const request of this.requests.values()) request.abort()
-    for (const mesh of this.cache.values()) disposeMesh(mesh)
+    for (const { mesh } of this.cache.values()) disposeMesh(mesh)
     this.cache.clear()
     this.group.removeFromParent()
   }

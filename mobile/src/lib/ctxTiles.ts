@@ -1,4 +1,4 @@
-import { normalizeLongitude, type MarsCoordinate } from './marsCoordinates'
+import { MARS_RADIUS_KM, normalizeLongitude, type MarsCoordinate } from './marsCoordinates'
 
 // ArcGIS CTX1 tileInfo: GCS_Mars_2000_Sphere, origin (-180, 90), 512px tiles.
 // Level 12 is about 5 m/px at the equator, the native sampling of Murray Lab V01.
@@ -22,6 +22,21 @@ export interface CtxTile {
 
 export function ctxKey({ level, row, col }: CtxTile): string {
   return `${level}/${row}/${col}`
+}
+
+/** Coarse imagery to request on a cold jump, followed by the actual view level. */
+export function ctxPreviewLevels(targetLevel: number): number[] {
+  return [...[2, 6, 9].filter((level) => level < targetLevel), targetLevel]
+}
+
+export function ctxAncestor(tile: CtxTile, level: number): CtxTile {
+  const divisor = 2 ** (tile.level - level)
+  return { level, row: Math.floor(tile.row / divisor), col: Math.floor(tile.col / divisor) }
+}
+
+/** North–south spacing on the CTX service's Mars 2000 sphere, in metres per pixel. */
+export function ctxResolutionMeters(level: number): number {
+  return (Math.PI * MARS_RADIUS_KM * 1000) / (TILE_PIXELS * 2 ** level)
 }
 
 export function ctxBounds({ level, row, col }: CtxTile) {

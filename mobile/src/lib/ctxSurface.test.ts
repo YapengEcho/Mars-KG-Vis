@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { CtxSurface } from './ctxSurface'
+import { CTX_SERVICE, ctxAncestor } from './ctxTiles'
 import { lonLatToCartesian } from './marsCoordinates'
 
 let scene: THREE.Scene
 let layer: CtxSurface
 let states: string[]
+let visibleLevels: (number | null)[]
 const tile = { level: 2, row: 0, col: 2 }
 const image = () =>
   new Response(new Blob(['fixture'], { type: 'image/png' }), {
@@ -13,7 +15,8 @@ const image = () =>
   })
 
 beforeEach(() => {
-  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }))
+  vi.stubGlobal('navigator', { onLine: true })
   vi.stubGlobal(
     'Image',
     class {
@@ -22,10 +25,15 @@ beforeEach(() => {
   )
   scene = new THREE.Scene()
   states = []
-  layer = new CtxSurface(scene, (state) => states.push(state))
+  visibleLevels = []
+  layer = new CtxSurface(scene, (state, level) => {
+    states.push(state)
+    visibleLevels.push(level)
+  })
 })
 afterEach(() => {
   layer.dispose()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -91,4 +99,98 @@ it('caps simultaneous requests and discards late responses on reset', async () =
   await new Promise((done) => setTimeout(done, 0))
   expect(scene.children[0]!.children).toHaveLength(0)
   expect(states.at(-1)).toBe('off')
+})
+
+it('shares cold previews and refines the same footprint, retaining children when zooming back', async () => {
+  const pending = new Map<string, (response: Response) => void>()
+  vi.stubGlobal(
+    'fetch',
+    (url: string) =>
+      new Promise<Response>((resolve) => {
+        pending.set(url.slice((CTX_SERVICE + '/tile/').length), resolve)
+      }),
+  )
+  const target = { level: 12, row: 2159, col: 2230 }
+  const sibling = { ...target, col: 2231 }
+  layer.update(true, [target, sibling])
+  async function complete(key: string, response = image()) {
+    expect(pending.has(key)).toBe(true)
+    pending.get(key)!(response)
+    pending.delete(key)
+    await new Promise((done) => setTimeout(done, 0))
+  }
+  for (const key of ['2/2/2', '6/33/34', '9/269/278']) {
+    expect([...pending.keys()]).toEqual([key])
+    await complete(key)
+    expect(visibleLevels.at(-1)).toBe(Number(key.split('/')[0]))
+  }
+  expect([...pending.keys()]).toEqual(['12/2159/2230', '12/2159/2231'])
+  await complete('12/2159/2230')
+  expect(states.at(-1)).toBe('loading')
+  expect(visibleLevels.at(-1)).toBe(12)
+  await complete('12/2159/2231', new Response('', { status: 404 }))
+  expect(states.at(-1)).toBe('partial')
+  const visibleOrders = () =>
+    scene.children[0]!.children.filter((m) => m.visible).map((m) => m.renderOrder)
+  expect(visibleOrders()).toEqual([10, 13])
+  layer.retry()
+  await complete('12/2159/2231')
+  expect(states.at(-1)).toBe('ready')
+  layer.update(true, [ctxAncestor(target, 7)])
+  expect(visibleOrders()).toContain(13)
+  await complete('7/67/69')
+  expect(visibleOrders()).toEqual([8])
+  expect(visibleLevels.at(-1)).toBe(7)
+})
+
+it('handles offline and hidden views without starting new requests and resumes on return', async () => {
+  const fetchTile = vi.fn(async () => image())
+  vi.stubGlobal('fetch', fetchTile)
+  vi.stubGlobal('navigator', { onLine: false })
+  window.dispatchEvent(new Event('offline'))
+  layer.update(true, [tile])
+  expect(states.at(-1)).toBe('unavailable')
+  expect(fetchTile).not.toHaveBeenCalled()
+  layer.setPaused(true)
+  vi.stubGlobal('navigator', { onLine: true })
+  window.dispatchEvent(new Event('online'))
+  expect(fetchTile).not.toHaveBeenCalled()
+  layer.setPaused(false)
+  await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
+  expect(fetchTile).toHaveBeenCalledTimes(1)
+  layer.dispose()
+  window.dispatchEvent(new Event('offline'))
+  expect(scene.children).toHaveLength(0)
+})
+
+it('stops a deep request chain at the first transport failure and retries on demand', async () => {
+  const fetchTile = vi
+    .fn(async () => image())
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  vi.stubGlobal('fetch', fetchTile)
+  layer.update(true, [{ level: 12, row: 2050, col: 3100 }])
+  await vi.waitFor(() => expect(states.at(-1)).toBe('unavailable'))
+  expect(fetchTile).toHaveBeenCalledTimes(1)
+  layer.retry()
+  await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
+  expect(fetchTile).toHaveBeenCalledTimes(5)
+})
+
+it('evicts old textures while crossing the globe and releases every resident texture on unmount', async () => {
+  vi.stubGlobal('fetch', async () => image())
+  const dispose = vi.spyOn(THREE.Texture.prototype, 'dispose')
+  for (let row = 0; row < 6; row++) {
+    layer.update(
+      true,
+      Array.from({ length: 12 }, (_, col) => ({ level: 3, row, col })),
+    )
+    await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
+    expect(scene.children[0]!.children.length).toBeLessThanOrEqual(32)
+    expect(scene.children[0]!.children.filter((m) => m.visible)).toHaveLength(12)
+  }
+  expect(dispose).toHaveBeenCalled()
+  const evicted = dispose.mock.calls.length
+  const resident = scene.children[0]!.children.length
+  layer.dispose()
+  expect(dispose).toHaveBeenCalledTimes(evicted + resident)
 })
