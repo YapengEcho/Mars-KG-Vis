@@ -74,7 +74,7 @@ const imageryNotes: Record<Exclude<CtxState, 'off'>, string> = {
   unavailable: 'CTX 影像暂未载入，显示全球底图',
   outside: '此处超出 CTX 拼接图覆盖范围',
 }
-const showGeometry = ref(route.query.boundary !== 'off')
+const showGeometry = computed(() => route.query.boundary !== 'off')
 const showCtx = ref(route.query.ctx !== 'off')
 const showPoints = ref(route.query.points !== 'off')
 const layersOpen = ref(false)
@@ -251,12 +251,6 @@ watch(
   () => route.query.points,
   (value) => {
     showPoints.value = value !== 'off'
-  },
-)
-watch(
-  () => route.query.boundary,
-  (value) => {
-    showGeometry.value = value !== 'off'
   },
 )
 watch(
@@ -476,11 +470,6 @@ function locateCoordinate() {
         <legend>地图图层</legend>
         <label><input v-model="showCtx" type="checkbox" /> CTX 近景影像</label>
         <label><input v-model="showPoints" type="checkbox" /> 滑坡点位</label>
-        <label>
-          <input v-model="showGeometry" type="checkbox" :disabled="geometryState !== 'ready'" />
-          滑坡边界
-        </label>
-        <small>{{ geometryLabel }}</small>
       </fieldset>
       <div v-if="shareFallback" class="share-view-fallback">
         <label for="share-map-link">当前视图链接</label>
@@ -724,9 +713,6 @@ function locateCoordinate() {
 }
 .layer-panel input {
   accent-color: var(--accent);
-}
-.layer-panel small {
-  color: var(--muted);
 }
 .share-view-fallback,
 .share-view-notice {
