@@ -16,13 +16,18 @@ const fromAtlas = computed(() => Boolean(props.caseKey) || route.query.from === 
 const record = computed(() => findSlide(atlas.state.catalog.records, props.id))
 const inventoryPaper = atlasContent.sourceDocument
 const isGeoMarsInventory = computed(() => record.value?.source.url === inventoryPaper.url)
+const registeredCase = computed(() => {
+  const id = record.value?.id ?? props.id
+  return atlasContent.cases.find((item) => item.landslideId === id)
+})
 const caseInfo = computed(() => {
   if (props.caseKey) return caseById(props.caseKey)
-  if (fromAtlas.value) {
-    const id = record.value?.id ?? props.id
-    return atlasContent.cases.find((item) => item.landslideId === id)
-  }
+  if (fromAtlas.value || route.query.case === '1') return registeredCase.value
 })
+const mapLink = computed(() => ({
+  path: '/',
+  query: { focus: record.value?.id, type: route.query.type, cell: route.query.cell },
+}))
 const caseHeading = computed(() => (caseInfo.value ? caseTitle(caseInfo.value) : ''))
 const backLink = computed(() => {
   const kind = caseInfo.value?.type
@@ -31,7 +36,7 @@ const backLink = computed(() => {
   if (fromAtlas.value) return { path: '/atlas', label: '返回图鉴' }
   if (route.query.from === 'chat') return { path: '/chat', label: '返回助手' }
   if (route.query.from === 'mine') return { path: '/mine', label: '返回我的' }
-  return { path: '/', label: '返回火星球' }
+  return { path: '/', label: '返回火星球', query: mapLink.value.query }
 })
 const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
 function formatCoordinate(value: number, positive: string, negative: string): string {
@@ -41,7 +46,7 @@ function formatCoordinate(value: number, positive: string, negative: string): st
 }
 const failedImage = ref(false)
 const sample = computed(() =>
-  fromAtlas.value && record.value ? sampleById(record.value.id) : undefined,
+  caseInfo.value && record.value ? sampleById(record.value.id) : undefined,
 )
 const caseImage = computed(() => (caseInfo.value ? caseImageUrl(record.value, apiBase) : undefined))
 watch(caseImage, () => {
@@ -54,7 +59,7 @@ watch(caseImage, () => {
     class="content-view catalog-record-view"
     :class="{ 'is-case': caseImage && !failedImage }"
   >
-    <RouterLink class="text-button back-link" :to="backLink.path">
+    <RouterLink class="text-button back-link" :to="{ path: backLink.path, query: backLink.query }">
       <ArrowLeft :size="16" />{{ backLink.label }}
     </RouterLink>
 
@@ -149,8 +154,15 @@ watch(caseImage, () => {
         </section>
 
         <div class="record-actions">
-          <RouterLink class="primary-button" :to="{ path: '/', query: { focus: record.id } }">
+          <RouterLink class="primary-button" :to="mapLink">
             <Crosshair :size="18" />定位到火星球
+          </RouterLink>
+          <RouterLink
+            v-if="registeredCase && !caseInfo"
+            class="secondary-button"
+            :to="{ query: { ...route.query, case: '1' } }"
+          >
+            查看案例影像
           </RouterLink>
           <button
             class="secondary-button"

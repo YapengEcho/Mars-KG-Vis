@@ -54,7 +54,7 @@ def case_view(db, row, request):
     return dict(id=row['id'],landslideId=slide.id,type=slide.type,title=row['title'],
         description=row['description'],status=row['status'],landslide=slide.model_dump(),
         content=content_payload(db,'case',row['id']),documents=source_docs(db,row['id']),
-        imageUrl=f'/api/assets/{image}/content' if image else None,
+        imageUrl=f'/api/assets/{image}/content' if image else slide.imageUrl,
         geometry=[dict(kind=r['kind'],url=f'/api/landslides/{slide.id}/geometry?kind={r["kind"]}')
                   for r in db.execute('SELECT kind FROM geometry_links WHERE landslide_id=? ORDER BY kind',(slide.id,))])
 

@@ -65,7 +65,9 @@ python -m scripts.import_catalog_mysql --input examples/catalog.demo.json
 python -m uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
 
-替换 `--input` 后的路径可导入经过校验的真实目录 JSON。已有 SQLite 编目可改用 `--sqlite 路径`，导入器读取已有的发布与坐标状态。在同一事务内更新编目，导入成功后重启 API 读取新版本。配置 `MARS_MYSQL_CATALOG_URL` 后，目录和统计使用 MySQL。此前用 `MARS_DB_PATH` 发布图鉴、影像索引或 SHP 关联的实例，可保留该设置为这些资料接口提供数据。
+替换 `--input` 后的路径可导入经过校验的真实目录 JSON。已有 SQLite 编目可改用 `--sqlite 路径`，导入器读取已有的发布与坐标状态。在同一事务内更新编目，导入成功后重启 API 读取新版本。配置 `MARS_MYSQL_CATALOG_URL` 后，目录和统计使用 MySQL。图鉴、案例、文献和边界可通过 `MARS_CONTENT_DB_PATH` 读取独立的 SQLite 文件，原有 `MARS_DB_PATH` 也可继续提供这些内容。案例和资源接口按当前目录中的记录编号检查可见范围。
+
+先用 `scripts/import_catalog_sqlite.py --input ... --output ...` 和 `scripts/import_atlas_sqlite.py --publish` 导入已审核的编目与图鉴，再将 `MARS_CONTENT_DB_PATH` 指向内容库。启动后访问 `/api/atlas` 核对 `contentVersion`、四个类型和两组对比，通过 `/api/cases` 核对可见案例数量。边界沿用资源登记与坐标核准流程。
 
 迁移旧识别历史时，先暂停写入旧 SQLite 的 API，再用下列命令复制设备会话与任务到空的 MySQL 识别库。保留旧库文件作为备份。启用识别所需的模型配置见下节。
 

@@ -43,6 +43,27 @@ def test_default_json_mode_has_explicit_empty_content():
         assert client.get('/api/cases/missing').status_code==404
 
 
+def test_separate_content_database_does_not_replace_catalog(content_fixture, tmp_path, monkeypatch):
+    db, content, bundle = content_fixture
+    import_atlas(db, content, publish=True)
+    source = json.loads((Path(__file__).parents[2]/'examples/catalog.demo.json').read_text(encoding='utf-8'))
+    source['records'] = [dict(source['records'][0], id='demo-1', type='SL', name='Live record',
+                              imageUrl='/samples/public-preview.png')]
+    catalog = tmp_path/'active.json'
+    catalog.write_text(json.dumps(source), encoding='utf-8')
+    monkeypatch.setenv('MARS_CONTENT_DB_PATH', str(db))
+
+    with TestClient(create_app(catalog_path=catalog)) as client:
+        assert client.get('/api/catalog').json()['records'][0]['name'] == 'Live record'
+        assert client.get('/api/stats').json()['total'] == 1
+        assert client.get('/api/atlas').json()['contentVersion'] == bundle['version']
+        cases = client.get('/api/cases').json()
+        assert cases['total'] == 1
+        assert cases['items'][0]['landslide']['name'] == 'Live record'
+        assert cases['items'][0]['imageUrl'] == '/samples/public-preview.png'
+        assert client.get('/api/cases/case-demo-2').status_code == 404
+
+
 def test_drafts_are_hidden_then_publish_enables_linked_content(content_fixture):
     db,content,bundle=content_fixture
     import_atlas(db,content)

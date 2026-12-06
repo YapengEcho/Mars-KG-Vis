@@ -1,5 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch, watchEffect } from 'vue'
+import {
+  catalogCellAt,
+  catalogColumns as columns,
+  catalogRows as rows,
+  formatCatalogCell,
+} from '../lib/catalogGrid'
 import { typeInfo, type Slide, type SlideType } from '../types'
 
 const props = defineProps<{ records: readonly Slide[]; type: SlideType | '' }>()
@@ -9,25 +15,9 @@ const countFormat = new Intl.NumberFormat('zh-CN')
 const areaFormat = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 4 })
 const percentFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 
-const cellSize = 10
-const columns = 360 / cellSize
-const rows = 180 / cellSize
 const cells = computed(() => {
   const counts = Array<number>(columns * rows).fill(0)
-  for (const { longitude, latitude } of props.records) {
-    if (
-      !Number.isFinite(longitude) ||
-      longitude < -180 ||
-      longitude > 180 ||
-      !Number.isFinite(latitude) ||
-      latitude < -90 ||
-      latitude > 90
-    )
-      continue
-    const x = Math.min(columns - 1, Math.floor((longitude + 180) / cellSize))
-    const y = rows - 1 - Math.min(rows - 1, Math.floor((latitude + 90) / cellSize))
-    counts[y * columns + x] += 1
-  }
+  for (const record of props.records) counts[catalogCellAt(record)] += 1
   return counts
 })
 const peakIndex = computed(() =>
@@ -47,21 +37,15 @@ function resetGrid() {
 }
 watch(cells, resetGrid)
 
-function directionLabel(value: number, negative: string, positive: string) {
-  return value === 0 ? '0°' : `${Math.abs(value)}°${value < 0 ? negative : positive}`
-}
-
 function cellStyle(index: number) {
   return { gridColumn: (index % columns) + 1, gridRow: Math.floor(index / columns) + 1 }
 }
 
-const cellLabel = computed(() => {
-  const west = (activeCell.value % columns) * cellSize - 180
-  const north = 90 - Math.floor(activeCell.value / columns) * cellSize
-  const longitude = [west, west + cellSize].map((value) => directionLabel(value, 'W', 'E'))
-  const latitude = [north - cellSize, north].map((value) => directionLabel(value, 'S', 'N'))
-  return `${longitude.join('–')} · ${latitude.join('–')}`
-})
+const cellLabel = computed(() => formatCatalogCell(activeCell.value))
+const selectedCellTo = computed(() => ({
+  path: '/',
+  query: { type: props.type || undefined, cell: String(selectedCell.value ?? peakIndex.value) },
+}))
 
 function pointerIndex(event: MouseEvent | PointerEvent) {
   const { left, top, width, height } = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -117,10 +101,7 @@ const largestAreaLog = Math.log10(Number.MAX_VALUE)
 const areaFromLog = (log: number) => (log >= largestAreaLog ? Number.MAX_VALUE : 10 ** log)
 const logRange = computed(() => {
   if (!areaLog.value.length) return [0, 1] as const
-  const high = Math.min(
-    largestAreaLog,
-    Math.ceil(areaLog.value[areaLog.value.length - 1]),
-  )
+  const high = Math.min(largestAreaLog, Math.ceil(areaLog.value[areaLog.value.length - 1]))
   const low = Math.max(
     Math.log10(Number.MIN_VALUE),
     Math.min(high - 1, Math.floor(areaLog.value[0])),
@@ -293,9 +274,10 @@ function setThreshold(event: Event) {
           <span class="insight-coordinate">{{ cellLabel }}</span>
           <strong>{{ countFormat.format(activeCount) }} 条</strong>
         </div>
-        <button class="insight-reset" type="button" @click="resetGrid">
-          定位峰值
-        </button>
+        <div class="grid-actions">
+          <button class="insight-reset" type="button" @click="resetGrid">定位峰值</button>
+          <RouterLink class="text-button" :to="selectedCellTo">在火星球查看此格</RouterLink>
+        </div>
       </div>
     </section>
 
@@ -363,6 +345,13 @@ function setThreshold(event: Event) {
 </template>
 
 <style scoped>
+.grid-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
 .insight-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
