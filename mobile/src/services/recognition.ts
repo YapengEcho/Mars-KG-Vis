@@ -86,21 +86,37 @@ export class RecognitionError extends Error {
     super(messages[code] ?? '服务请求失败，请稍后重试。')
   }
 }
+function credentialStores(): Storage[] {
+  const stores: Storage[] = []
+  if (typeof localStorage !== 'undefined') stores.push(localStorage)
+  if (typeof sessionStorage !== 'undefined') stores.push(sessionStorage)
+  return stores
+}
 function savedSession(): Session | null {
+  const [store, legacy] = credentialStores()
   try {
-    const raw = sessionStorage.getItem(sessionKey)
+    const raw = store?.getItem(sessionKey) ?? legacy?.getItem(sessionKey) ?? null
     if (!raw) return null
     const value = JSON.parse(raw) as Session
     if (!value.token || !Number.isFinite(Date.parse(value.expiresAt))) throw new Error()
     if (Date.parse(value.expiresAt) <= Date.now()) throw new RecognitionError('AUTH_REQUIRED')
+    // Migrate the tab-scoped credential so records survive closing and reopening the app.
+    if (legacy?.getItem(sessionKey)) {
+      try {
+        store?.setItem(sessionKey, JSON.stringify(value))
+        legacy.removeItem(sessionKey)
+      } catch {
+        // Keep the legacy credential for this tab when the persistent store is unavailable.
+      }
+    }
     return value
   } catch (e) {
     if (e instanceof RecognitionError) throw e
-    throw new Error('无法读取会话凭据，请允许当前页面使用会话存储。')
+    throw new Error('无法读取会话凭据，请允许当前页面使用本地存储。')
   }
 }
 export function resetRecognitionSession() {
-  sessionStorage.removeItem(sessionKey)
+  for (const store of credentialStores()) store.removeItem(sessionKey)
 }
 /**
  * Device credential for a chat request that explains a selected task.
@@ -143,11 +159,11 @@ async function session(create: boolean): Promise<Session | null> {
       const value = (await response.json()) as Session
       if (!value.token || !Number.isFinite(Date.parse(value.expiresAt)))
         throw new Error('会话建立失败。')
-      // Do not submit a picture unless the credential is safely retained for polling/history.
+      // Do not submit a picture unless the credential is retained across app restarts.
       try {
-        sessionStorage.setItem(sessionKey, JSON.stringify(value))
+        localStorage.setItem(sessionKey, JSON.stringify(value))
       } catch {
-        throw new Error('无法保存会话凭据，图片未提交。请允许当前页面使用会话存储。')
+        throw new Error('无法保存会话凭据，图片未提交。请允许当前页面使用本地存储。')
       }
       return value
     })().finally(() => {
