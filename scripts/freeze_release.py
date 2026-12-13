@@ -85,7 +85,23 @@ class Drift:
         return f"{self.kind}: {self.name} 期望 {self.expected}，实际 {self.actual}"
 
 
+BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".db", ".sqlite", ".zip", ".jar", ".apk"}
+
+
+def is_binary(path: Path) -> bool:
+    return path.suffix.lower() in BINARY_SUFFIXES
+
+
 def sha256_of(path: Path) -> str:
+    """文本先归一成 LF 再算哈希，二进制按原始字节。
+
+    仓库开了 `core.autocrlf=true`：Windows 检出是 CRLF，CI 的 Linux 检出是 LF（git blob 本身
+    也是 LF）。直接按工作区字节算哈希，内容没改也会在两端报出不同结果。文本统一按 LF 归一，
+    二进制（PNG 等）不碰，避免把换行归一误用到图像上。
+    """
+    if not is_binary(path):
+        return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
@@ -144,7 +160,15 @@ def fingerprint() -> dict[str, Any]:
     files: list[dict[str, Any]] = []
     for role, relative in FROZEN_FILES.items():
         path = REPO / relative
-        files.append({"role": role, "path": relative, "sha256": sha256_of(path), "bytes": path.stat().st_size})
+        files.append(
+            {
+                "role": role,
+                "path": relative,
+                "sha256": sha256_of(path),
+                "bytes": path.stat().st_size,
+                "lineEnding": "binary" if is_binary(path) else "lf",
+            }
+        )
     for path in sample_files():
         files.append(
             {
@@ -152,6 +176,7 @@ def fingerprint() -> dict[str, Any]:
                 "path": path.relative_to(REPO).as_posix(),
                 "sha256": sha256_of(path),
                 "bytes": path.stat().st_size,
+                "lineEnding": "binary",
             }
         )
 
@@ -162,6 +187,7 @@ def fingerprint() -> dict[str, Any]:
                 "name": path.name,
                 "sha256": sha256_of(path),
                 "bytes": path.stat().st_size,
+                "lineEnding": "lf",
             }
             for path in export_artifacts(work)
         ]

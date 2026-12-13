@@ -32,6 +32,12 @@ jobs:
         with:
           python-version: '3.11'
       - run: python scripts/check_public_assets.py
+      - name: Verify frozen content hashes
+        run: python scripts/freeze_release.py --check
+      - name: Verify retrieval index matches page content
+        run: python scripts/check_week8_retrieval.py
+      - run: python -m unittest discover -s scripts -p test_freeze_release.py
+      - run: python -m unittest discover -s scripts -p test_check_week8_retrieval.py
       - run: python -m pip install -r api/requirements-dev.txt
       - run: python -m pytest api/tests -q
       - run: python -m pytest data/scripts/test_download.py -q

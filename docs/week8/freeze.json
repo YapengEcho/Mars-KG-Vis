@@ -8,111 +8,130 @@
     {
       "role": "content",
       "path": "mobile/src/content/atlas.json",
-      "sha256": "fcf1042956c5ca89bc5f8ab8c911be2faa7538d853915fccf77b4451ae815d57",
-      "bytes": 18516
+      "sha256": "faf5c6bdfbddcc0ba1ceba86d723d721a99b24292c86412ea449a1548b184b7f",
+      "bytes": 18516,
+      "lineEnding": "lf"
     },
     {
       "role": "catalog",
       "path": "examples/catalog.real-subset.json",
-      "sha256": "fcac33028ac7571f1fe9acaa3ad86ff1b489147c4578d5503b9d2df1238fd942",
-      "bytes": 4059
+      "sha256": "15d09d6980850893f27ac89a5ca19f7fdab559bf3cb83e82703d05ead2d25075",
+      "bytes": 4059,
+      "lineEnding": "lf"
     },
     {
       "role": "samples",
       "path": "examples/recognition.samples.json",
-      "sha256": "eaf4ef8a5db10096751ec665ca9acb116623530f42abdabe9ec2f89af78ecd12",
-      "bytes": 5009
+      "sha256": "90f1ce33a8b3bfad3d23bfed244d30a4c46ffad8a960dcfc03dfbc531c8dd69b",
+      "bytes": 5009,
+      "lineEnding": "lf"
     },
     {
       "role": "paper-reference",
       "path": "docs/week3/atlas.md",
-      "sha256": "9030a50b094a52f30c22bcb9a25f059778ed7f33379f950c85e5ffcb3dd954f8",
-      "bytes": 3957
+      "sha256": "d5a42952336a1bf6e5ac0c6baf52484b5d4c7cc726400de759a2571a455bb0cc",
+      "bytes": 3957,
+      "lineEnding": "lf"
     },
     {
       "role": "sample-preview",
       "path": "mobile/public/samples/ls_0482.png",
       "sha256": "3beb028bfd8be3c323527fb1f95eb3f2e0b7dec7814a305e28de216a87cd4065",
-      "bytes": 30562
+      "bytes": 30562,
+      "lineEnding": "binary"
     },
     {
       "role": "sample-preview",
       "path": "mobile/public/samples/ls_0483.png",
       "sha256": "4c4d687bdb1dfb4a81eba80d8d195cae8c8c0fb09bcea6fc7e4c287df4fa2630",
-      "bytes": 29787
+      "bytes": 29787,
+      "lineEnding": "binary"
     },
     {
       "role": "sample-preview",
       "path": "mobile/public/samples/ls_0493.png",
       "sha256": "918cba78b469909a6ed9c5cd2639d0675540721beb1c9ab48e5f954efa34dfb2",
-      "bytes": 30684
+      "bytes": 30684,
+      "lineEnding": "binary"
     },
     {
       "role": "sample-preview",
       "path": "mobile/public/samples/ls_0505.png",
       "sha256": "8105fa1255d6dc62debfa25d64591f852fb19b11706ae4775d82f43584b35870",
-      "bytes": 32709
+      "bytes": 32709,
+      "lineEnding": "binary"
     },
     {
       "role": "sample-preview",
       "path": "mobile/public/samples/ls_0528.png",
       "sha256": "86b5be259fcb5c8c81ae06f6533de68f7c2b4088188280a64d37c056fc0e2802",
-      "bytes": 33027
+      "bytes": 33027,
+      "lineEnding": "binary"
     },
     {
       "role": "sample-preview",
       "path": "mobile/public/samples/ls_0529.png",
       "sha256": "54af8497e957bb2b6fd901a57461fa2114880ac610b74c86d4e615f4e21eefd5",
-      "bytes": 32229
+      "bytes": 32229,
+      "lineEnding": "binary"
     },
     {
       "role": "sample-preview",
       "path": "mobile/public/samples/ls_0533.png",
       "sha256": "9b7fd8baeede446c8ca22a1143979aae0c2fea7150195487fc2df51bce6daccb",
-      "bytes": 29942
+      "bytes": 29942,
+      "lineEnding": "binary"
     },
     {
       "role": "sample-preview",
       "path": "mobile/public/samples/ls_0597.png",
       "sha256": "b9f857507d423fc867d27790077112035c6ee5f5936f9b740c285f6a9e11283f",
-      "bytes": 29898
+      "bytes": 29898,
+      "lineEnding": "binary"
     }
   ],
   "exports": [
     {
       "name": "atlas-content.json",
-      "sha256": "77e7958143ee243b6413df942875ec2caf162fa7f25fd1c4e0bd35b88efa0fd3",
-      "bytes": 23908
+      "sha256": "a9b0e281245d3e0ee7de11b950aa71a6dce717b55f5155fcffac825e4614edc9",
+      "bytes": 23908,
+      "lineEnding": "lf"
     },
     {
       "name": "atlas-cases.csv",
-      "sha256": "ec335f598f57f1637bc31213b586323ca80f36d95544785e5398bc065cd948a4",
-      "bytes": 2914
+      "sha256": "d06d600c50d8eef2773c9128fa47d61fcf193773fc4760752344bd88455322cd",
+      "bytes": 2914,
+      "lineEnding": "lf"
     },
     {
       "name": "atlas-citations.csv",
-      "sha256": "a84a75c3269e34faabb0480d775736fedaa792035a86e8147307e891aeb74245",
-      "bytes": 2435
+      "sha256": "331926db1efe96c3e8b0d51cc0bad94684f1d1607631107eed3e003d21949509",
+      "bytes": 2435,
+      "lineEnding": "lf"
     },
     {
       "name": "atlas-search.jsonl",
       "sha256": "8b573867d74add0a370087054543419e57a48e2bebe80e6febcc29aa03fc358d",
-      "bytes": 13169
+      "bytes": 13169,
+      "lineEnding": "lf"
     },
     {
       "name": "atlas-retrieval.json",
-      "sha256": "01e98f047c021d73bb0a266475fa49ee2c955ef0449fe6c2d0e84c7fd1201d8a",
-      "bytes": 18896
+      "sha256": "7a7c0191b4094346d487b571d38bdb42c8125b3550cc5c7b6559f6113c663cb4",
+      "bytes": 18896,
+      "lineEnding": "lf"
     },
     {
       "name": "atlas-limits.md",
-      "sha256": "bd9919ebbfcb9044f081073ebaa1ad7a5bb871c6189112beacbb6a6185c0a964",
-      "bytes": 1092
+      "sha256": "1d5db01129404be77cba4806265abc69966b4e7a29f16f0fd2ba6293051bc69b",
+      "bytes": 1092,
+      "lineEnding": "lf"
     },
     {
       "name": "atlas-export-summary.json",
-      "sha256": "ec338131443a73107e0161fa929dbc94e3f1d74db8ea10c4a4a646c89c6e64a3",
-      "bytes": 305
+      "sha256": "6a520c9c17b6c38bcf72065bb2f798a238bd8d47acaa621281172f5974586ae4",
+      "bytes": 305,
+      "lineEnding": "lf"
     }
   ],
   "cases": {
@@ -152,6 +171,6 @@
     "licenseNote": "论文与图件版权归原作者与期刊，仓库只记引用位置，不再分发 PDF 或裁片。"
   },
   "freezeVersion": "week8-20261213",
-  "generatedUtc": "2026-12-13T07:08:04Z",
-  "commit": "84765ba47ace7d447f81e7513c2659fe13620b3a"
+  "generatedUtc": "2026-12-13T07:47:15Z",
+  "commit": "ac1a893775232eb4f03460518a1841ad2df77624"
 }

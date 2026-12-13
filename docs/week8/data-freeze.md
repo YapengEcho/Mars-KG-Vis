@@ -65,7 +65,42 @@
 | 在索引里写了记录坐标 | `check_week8_retrieval.py` 的 `index.no_coordinates` | 哪条文档带了坐标数值 |
 | 内容版本与索引版本分叉 | `check_week8_retrieval.py` 的 `index.version` / `index.doc_versions` | 两边版本号 |
 
-## 五、流程
+## 五、跨平台一致性
+
+同一个提交在 Windows 和 Linux 上检出，文本的换行符不一样：仓库开了 `core.autocrlf=true`，Windows 工作区是 CRLF，Linux 工作区是 LF（git blob 里存的也是 LF）。如果直接对工作区字节算 SHA-256，内容一个字没改也会报漂移。
+
+所以冻结与核对统一按下面的规则算哈希：
+
+| 文件类型 | 规则 | 例子 |
+| --- | --- | --- |
+| 文本（`.json`、`.md`、`.py`、`.csv`、`.jsonl`） | 先把 `\\r\\n` 归一成 `\\n` 再算 SHA-256 | `atlas.json`、`atlas-content.json` |
+| 二进制（`.png` 等） | 按原始字节，不做任何改写 | 8 张公开预览、PNG 样例 |
+
+归一后的文本哈希**等于 git blob 的 SHA-256**（blob 本身就是 LF），这一点由 `test_frozen_text_hash_matches_git_blob` 守着；`test_text_hash_ignores_crlf` 与 `test_binary_hash_keeps_raw_bytes` 分别守两个方向。
+
+检出侧再用 `.gitattributes` 把冻结相关的文本钉成 `eol=lf`，Windows 上也不会再产生 CRLF 工作区副本：
+
+```gitattributes
+mobile/src/content/atlas.json text eol=lf
+examples/catalog.real-subset.json text eol=lf
+examples/recognition.samples.json text eol=lf
+docs/week3/atlas.md text eol=lf
+docs/week8/* text eol=lf
+*.png binary
+```
+
+CI 里同时跑冻结、检索与两组单测（`.github/workflows/checks.yml` 的 `api` job）：
+
+```yaml
+- run: python scripts/freeze_release.py --check
+- run: python scripts/check_week8_retrieval.py
+- run: python -m unittest discover -s scripts -p test_freeze_release.py
+- run: python -m unittest discover -s scripts -p test_check_week8_retrieval.py
+```
+
+这样「有人改了内容忘了重建冻结」「索引与页面分叉」「换行符差异」三类问题都会在 PR 上直接红，而不是等到合并后或答辩现场。
+
+## 六、流程
 
 1. 改内容（`atlas.json`）或样例；
 2. `python scripts/export_atlas_content.py --out <dir>` 看导出是否正常；
@@ -75,16 +110,17 @@
 
 反过来，如果只改代码不动内容，冻结应当**不变**；`--check` 会告诉你这一点。
 
-## 六、本次冻结的修订记录
+## 七、本次冻结的修订记录
 
 | 日期 | 改动 | 原因 | 版本号 |
 | --- | --- | --- | --- |
 | 2026-12-13 | `case-ls-0688` 的一条观察要点删去「（约 0.7°S）」 | 索引与页面文本不放坐标数值（第 4 周定的规则），保留「纬度接近赤道」的表述 | 不变（`v3`） |
+| 2026-12-13 | 冻结与核对改为按 LF 归一后算文本哈希，二进制保持原字节；`.gitattributes` 把冻结文本钉成 `eol=lf`，CI 增加冻结/检索检查 | Windows 检出是 CRLF、Linux 是 LF，按字节算会误报漂移 | 不变（`v3`） |
 | 2026-12-13 | `atlas-retrieval.json` 顶层补 `content_version` | 只写 `version` 容易被当成目录版本（第 6 周的教训），与每条文档的 `content_version` 对齐 | 不变 |
 
 `v3` 一直是第 4 周以来的工作版本，本周才第一次冻结；上面的两处修订都发生在冻结之前，冻结基线即修订后的文本。第 6 周报告里记录的导入哈希对应修订前的文本，差异已在第 6 周报告与本节同时留痕。
 
-## 七、引用与授权
+## 八、引用与授权
 
 - 论文：火星全球滑坡编目及分类初探，DOI [10.13203/j.whugis20250300](https://doi.org/10.13203/j.whugis20250300)。仓库只记引用位置（PDF 物理页码），不再分发 PDF 或裁片。
 - CTX 底图：ArcGIS 在线服务 `OnMars/CTX1`（Murray Lab V01 瓦片），运行时加载，不随仓库分发。

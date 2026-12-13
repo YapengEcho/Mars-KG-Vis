@@ -99,5 +99,59 @@ class DriftTest(unittest.TestCase):
         self.assertTrue(any(d.name == "withPublicRecord" for d in drifts))
 
 
+class LineEndingTest(unittest.TestCase):
+    """文本按 LF 归一、二进制按原字节——这是跨平台不误报的关键。"""
+
+    def setUp(self) -> None:
+        import tempfile
+
+        self.temporary = tempfile.TemporaryDirectory()
+        self.work = Path(self.temporary.name)
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def test_text_hash_ignores_crlf(self) -> None:
+        lf = self.work / "a.json"
+        crlf = self.work / "b.json"
+        lf.write_bytes("第一行\n第二行\n".encode("utf-8"))
+        crlf.write_bytes("第一行\r\n第二行\r\n".encode("utf-8"))
+        self.assertEqual(fr.sha256_of(lf), fr.sha256_of(crlf))
+
+    def test_binary_hash_keeps_raw_bytes(self) -> None:
+        raw = self.work / "a.png"
+        converted = self.work / "b.png"
+        payload = b"\x89PNG\r\n\x1a\n\x00\x00"
+        raw.write_bytes(payload)
+        converted.write_bytes(payload.replace(b"\r\n", b"\n"))
+        self.assertNotEqual(fr.sha256_of(raw), fr.sha256_of(converted))
+
+    def test_frozen_text_hash_matches_git_blob(self) -> None:
+        """仓库里文本的 blob 是 LF；归一后的哈希应当与它逐字节一致。"""
+        import hashlib
+        import subprocess
+
+        try:
+            subprocess.run(["git", "rev-parse", "HEAD"], cwd=fr.REPO, capture_output=True, check=True)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("没有 git，跳过 blob 对照")
+
+        for relative in fr.FROZEN_FILES.values():
+            blob = subprocess.run(
+                ["git", "cat-file", "-p", f"HEAD:{relative}"], cwd=fr.REPO, capture_output=True, check=True
+            ).stdout
+            normalized = blob.replace(b"\r\n", b"\n")
+            self.assertEqual(fr.sha256_of(fr.REPO / relative), hashlib.sha256(normalized).hexdigest(), relative)
+
+    def test_freeze_records_line_ending_kind(self) -> None:
+        payload = fr.load_freeze()
+        for item in payload["files"]:
+            expected = "binary" if item["role"] == "sample-preview" else "lf"
+            self.assertEqual(item["lineEnding"], expected, item["path"])
+        for item in payload["exports"]:
+            self.assertEqual(item["lineEnding"], "lf", item["name"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
