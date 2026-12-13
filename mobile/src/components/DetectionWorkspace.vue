@@ -2,7 +2,9 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ImagePlus, ScanLine, X } from '@lucide/vue'
-import { CTX_SERVICE } from '../lib/ctxTiles'
+import DetectionExampleCard from './DetectionExample.vue'
+import { fetchDetectionExample, type DetectionExample } from '../lib/detectionExample'
+import { publicAssetUrl } from '../lib/publicAssets'
 import { fetchCapabilities } from '../services/api'
 import { submitDetection } from '../services/recognition'
 const route = useRoute()
@@ -15,12 +17,12 @@ const imageValid = ref(true)
 const message = ref('')
 const busy = ref(false)
 const choosingSample = ref(false)
+const example = ref<DetectionExample | null>(null)
 const MAX_SIDE = 2048
 const MAX_PIXELS = 2048 * 2048
-// This public CTX mosaic tile includes inventory record 1374.
-const exampleTile = `${CTX_SERVICE}/tile/9/278/329`
 let active = true
 let sampleRequest: AbortController | undefined
+const exampleRequest = new AbortController()
 async function connect() {
   service.value = 'checking'
   try {
@@ -31,7 +33,14 @@ async function connect() {
     if (active) service.value = 'offline'
   }
 }
-onMounted(connect)
+onMounted(() => {
+  void connect()
+  void fetchDetectionExample(AbortSignal.any([exampleRequest.signal, AbortSignal.timeout(8000)]))
+    .then((sample) => {
+      if (active) example.value = sample
+    })
+    .catch(() => {})
+})
 function clear() {
   if (preview.value) URL.revokeObjectURL(preview.value)
   preview.value = ''
@@ -80,28 +89,22 @@ function pick(event: Event) {
   choose(selected)
 }
 async function loadSample() {
-  if (busy.value || choosingSample.value) return
+  const sample = example.value
+  if (!sample || busy.value || choosingSample.value) return
   clear()
   choosingSample.value = true
   const controller = new AbortController()
   sampleRequest = controller
   try {
-    const response = await fetch(exampleTile, {
+    const response = await fetch(publicAssetUrl(sample.imagePath), {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
     })
-    if (!response.ok) throw new Error('CTX tile unavailable')
+    if (!response.ok) throw new Error('CTX example unavailable')
     const blob = await response.blob()
-    if (!['image/png', 'image/jpeg'].includes(blob.type)) throw new Error('Invalid CTX tile')
-    if (active)
-      choose(
-        new File([blob], `CTX-1374.${blob.type === 'image/png' ? 'png' : 'jpg'}`, {
-          type: blob.type,
-        }),
-      )
+    if (blob.type !== 'image/png') throw new Error('Invalid CTX example')
+    if (active) choose(new File([blob], `CTX-${sample.sourceId}.png`, { type: blob.type }))
   } catch {
-    if (active) message.value = '公开 CTX 影像暂时无法加载，可以重试或选择本机裁图。'
+    if (active) message.value = '示例影像暂时无法加载，可以重试或选择本机裁图。'
   } finally {
     if (active) choosingSample.value = false
     sampleRequest = undefined
@@ -126,24 +129,15 @@ async function submit() {
 }
 onBeforeUnmount(() => {
   active = false
+  exampleRequest.abort()
   sampleRequest?.abort()
   clear()
 })
 </script>
 <template>
   <p v-if="service === 'checking'" role="status" class="service-status">正在检查检测服务…</p>
-  <div v-else-if="service !== 'ready'" class="detection-unavailable" role="status">
-    <h2>{{ service === 'closed' ? '本站暂未开放裁图检测' : '暂时无法连接检测服务' }}</h2>
-    <p>有裁好的单目标 CTX 影像，可以先用单图分类。</p>
-    <div class="detection-actions">
-      <RouterLink to="/recognize" class="primary-button">试试单图分类</RouterLink>
-      <button v-if="service === 'offline'" type="button" class="secondary-button" @click="connect">
-        重试连接
-      </button>
-    </div>
-  </div>
-  <div v-else class="recognition-workspace">
-    <div class="upload-column">
+  <div v-else class="recognition-workspace detection-workspace">
+    <div v-if="service === 'ready'" class="upload-column">
       <div class="service-status" role="status">检测服务已连接</div>
       <label class="upload-area" :class="{ 'has-image': preview }">
         <img v-if="preview" :src="preview" alt="待检测图片预览" /><template v-else
@@ -175,21 +169,18 @@ onBeforeUnmount(() => {
       </button>
       <p v-if="message" role="alert" class="notice">{{ message }}</p>
     </div>
-    <div class="sample-column">
-      <div class="section-heading">
-        <h2>公开 CTX 裁图</h2>
-        <a href="https://murray-lab.caltech.edu/CTX/" target="_blank" rel="noopener noreferrer"
-          >查看影像来源</a
-        >
-      </div>
+    <DetectionExampleCard v-if="example" :example="example">
       <button
+        v-if="service === 'ready'"
         class="secondary-button"
         type="button"
         :disabled="busy || choosingSample"
         @click="loadSample"
       >
-        {{ choosingSample ? '正在加载影像…' : '载入 1374 号附近的裁图' }}
+        {{ choosingSample ? '正在加载影像…' : '使用这张图检测' }}
       </button>
+    </DetectionExampleCard>
+    <div v-else-if="service === 'ready'" class="sample-column">
       <div class="section-heading"><h2>检测流程</h2></div>
       <ol class="detect-steps">
         <li>上传包含周围地貌的 CTX 裁图。</li>
@@ -197,17 +188,41 @@ onBeforeUnmount(() => {
       </ol>
       <p class="muted">未检出表示当前阈值下没有保留候选框。检测结果需人工复核。</p>
     </div>
+    <div v-if="service !== 'ready'" class="detection-unavailable" role="status">
+      <h2>{{ service === 'closed' ? '本站暂未开放实时检测' : '暂时无法连接检测服务' }}</h2>
+      <p>有裁好的单目标 CTX 影像，可以先用单图分类。</p>
+      <div class="detection-actions">
+        <RouterLink to="/recognize" class="primary-button">试试单图分类</RouterLink>
+        <button
+          v-if="service === 'offline'"
+          type="button"
+          class="secondary-button"
+          @click="connect"
+        >
+          重试连接
+        </button>
+      </div>
+    </div>
   </div>
 </template>
 <style scoped>
+@media (min-width: 900px) {
+  .recognition-workspace.detection-workspace {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .detection-unavailable {
   display: grid;
   justify-items: start;
+  align-self: start;
   gap: var(--space-sm);
   padding: clamp(20px, 5vw, 32px);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
+}
+.detection-unavailable:only-child {
+  grid-column: 1 / -1;
 }
 .detection-unavailable h2,
 .detection-unavailable p {

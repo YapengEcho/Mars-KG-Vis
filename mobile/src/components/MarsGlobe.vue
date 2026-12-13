@@ -30,7 +30,6 @@ import {
   normalizeLongitude,
 } from '../lib/marsCoordinates'
 import { typeInfo, type SlideType } from '../types'
-import type { Ring } from '../lib/geometry'
 
 interface GlobePoint {
   id: string
@@ -44,12 +43,10 @@ const props = withDefaults(
   defineProps<{
     points: GlobePoint[]
     selectedId?: string
-    geometry?: Ring | null
-    showGeometry?: boolean
     showCtx?: boolean
     showPoints?: boolean
   }>(),
-  { geometry: null, showGeometry: true, showCtx: true, showPoints: true },
+  { showCtx: true, showPoints: true },
 )
 const emit = defineEmits<{
   select: [id: string]
@@ -90,7 +87,6 @@ let markerDirections: THREE.Vector3[] = []
 let markerScale = 1
 let selectedRing: THREE.Mesh | undefined
 let selectionDot: THREE.Mesh | undefined
-let boundaryLines: THREE.LineSegments | undefined
 let resizeObserver: ResizeObserver | undefined
 let intersectionObserver: IntersectionObserver | undefined
 let motionPreference: MediaQueryList | undefined
@@ -377,34 +373,6 @@ function focusPoint(id: string): void {
 /** Rotate the globe so the given coordinate faces the camera. */
 function focusCoordinate(longitude: number, latitude: number): void {
   flyTo(longitude, latitude)
-}
-
-/** Outline the selected record on the surface, skipping antimeridian jumps. */
-function rebuildBoundary(): void {
-  if (!scene) return
-  if (boundaryLines) {
-    scene.remove(boundaryLines)
-    boundaryLines.geometry.dispose()
-    ;(boundaryLines.material as THREE.Material).dispose()
-    boundaryLines = undefined
-  }
-  const ring = props.geometry
-  if (!props.showGeometry || !ring || ring.length < 3) return
-  const vertices: number[] = []
-  const addSegment = (from: Ring[number], to: Ring[number]): void => {
-    if (Math.abs(from[0] - to[0]) > 180) return
-    vertices.push(...lonLatToCartesian(from[0], from[1], radius + 0.012))
-    vertices.push(...lonLatToCartesian(to[0], to[1], radius + 0.012))
-  }
-  for (let index = 1; index < ring.length; index++) addSegment(ring[index - 1]!, ring[index]!)
-  addSegment(ring[ring.length - 1]!, ring[0]!)
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
-  boundaryLines = new THREE.LineSegments(
-    geometry,
-    new THREE.LineBasicMaterial({ color: '#ffd9a0', transparent: true, opacity: 0.95 }),
-  )
-  scene.add(boundaryLines)
 }
 
 function updateSelection(shouldFocus = true): void {
@@ -720,7 +688,6 @@ onMounted(() => {
     addGlobe()
     ctxLayer = new CtxSurface(scene, (state, level) => emit('imagery', state, level))
     rebuildMarkers()
-    rebuildBoundary()
     updateSelection()
     resizeObserver = new ResizeObserver(resize)
     resizeObserver.observe(host.value)
@@ -749,7 +716,6 @@ watch(
   () => props.selectedId,
   () => updateSelection(),
 )
-watch(() => [props.geometry, props.showGeometry], rebuildBoundary, { deep: true })
 watch(
   () => props.showCtx,
   () => {
@@ -782,11 +748,6 @@ onBeforeUnmount(() => {
   scene?.traverse((object) => {
     if (object instanceof THREE.Mesh) disposeMesh(object)
   })
-  if (boundaryLines) {
-    boundaryLines.geometry.dispose()
-    ;(boundaryLines.material as THREE.Material).dispose()
-    boundaryLines = undefined
-  }
   markers?.dispose()
   trackedTextures.forEach((texture) => texture.dispose())
   renderer?.dispose()

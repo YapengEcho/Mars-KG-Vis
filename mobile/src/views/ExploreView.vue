@@ -27,8 +27,6 @@ import {
 import { atlas } from '../stores/atlas'
 import { filterSlides, findSlide, nearestSlide, neighborsOf, parseSlideType } from '../lib/catalog'
 import { catalogCellAt, formatCatalogCell, parseCatalogCell } from '../lib/catalogGrid'
-import { parseSlideGeometry, type Ring } from '../lib/geometry'
-import { apiBase, fetchSlideGeometry } from '../services/api'
 import { formatMarsCoordinate, isMarsCoordinate } from '../lib/marsCoordinates'
 import { coordinateLabel, slideTypes, typeInfo } from '../types'
 import type { Slide, SlideType } from '../types'
@@ -74,7 +72,6 @@ const imageryNotes: Record<Exclude<CtxState, 'off'>, string> = {
   unavailable: 'CTX 影像暂未载入，显示全球底图',
   outside: '此处超出 CTX 拼接图覆盖范围',
 }
-const showGeometry = computed(() => route.query.boundary !== 'off')
 const showCtx = ref(route.query.ctx !== 'off')
 const showPoints = ref(route.query.points !== 'off')
 const layersOpen = ref(false)
@@ -89,9 +86,6 @@ const coordinateNote = ref('')
 const neighbors = ref<Slide[]>([])
 /** Index of the neighbor currently shown; -1 means the focused record itself. */
 const neighborIndex = ref(-1)
-const geometryRing = ref<Ring | null>(null)
-const geometryState = ref<'idle' | 'loading' | 'ready' | 'blocked' | 'missing' | 'offline'>('idle')
-let geometryRequest = 0
 const matches = computed(() => {
   const filtered = filterSlides(atlas.state.catalog.records, query.value, type.value)
   return cell.value === null
@@ -102,11 +96,6 @@ const pageCount = computed(() => Math.max(1, Math.ceil(matches.value.length / pa
 const page = computed(() => Math.min(requestedPage.value, pageCount.value - 1))
 const pageStart = computed(() => page.value * pageSize)
 const visible = computed(() => matches.value.slice(pageStart.value, pageStart.value + pageSize))
-const focusedRecord = computed(
-  () =>
-    matches.value.find((item) => item.id === focusedId.value) ??
-    atlas.state.catalog.records.find((item) => item.id === focusedId.value),
-)
 const basemapNote = computed(
   () =>
     ({
@@ -115,68 +104,11 @@ const basemapNote = computed(
       fallback: '底图未加载 · 点位按经纬度显示',
     })[basemap.value],
 )
-const geometryLabel = computed(() => {
-  if (!focusedRecord.value) return '边界几何：未选点位'
-  return {
-    idle: '边界几何：未选点位',
-    loading: '边界几何：正在加载…',
-    ready: showGeometry.value ? '边界几何：已显示' : '边界几何：已隐藏',
-    blocked:
-      atlas.state.catalog.mode === 'reference'
-        ? '边界几何：当前目录暂不提供叠加'
-        : '边界几何：坐标系未确认，暂不叠加',
-    missing: '边界几何：当前记录暂无',
-    offline: '边界几何：未连接数据服务',
-  }[geometryState.value]
-})
 watch([query, type, cell], () => {
   requestedPage.value = 0
   if (focusedId.value && !matches.value.some((record) => record.id === focusedId.value))
     clearFocus()
 })
-watch(
-  [focusedId, () => atlas.state.catalog.mode],
-  async ([id, mode]) => {
-    geometryRequest += 1
-    const request = geometryRequest
-    geometryRing.value = null
-    if (!id) {
-      geometryState.value = 'idle'
-      return
-    }
-    if (mode === 'reference') {
-      geometryState.value = 'blocked'
-      return
-    }
-    if (!apiBase) {
-      geometryState.value = 'offline'
-      return
-    }
-    geometryState.value = 'loading'
-    try {
-      const payload = await fetchSlideGeometry(id)
-      if (request !== geometryRequest) return
-      if (!payload) {
-        geometryState.value = 'missing'
-        return
-      }
-      const parsed = parseSlideGeometry(payload)
-      if (!parsed) {
-        geometryState.value = 'missing'
-        return
-      }
-      if (!parsed.canOverlay) {
-        geometryState.value = 'blocked'
-        return
-      }
-      geometryRing.value = parsed.ring
-      geometryState.value = 'ready'
-    } catch {
-      if (request === geometryRequest) geometryState.value = 'offline'
-    }
-  },
-  { immediate: true },
-)
 function revealRecord(id: string): void {
   const index = matches.value.findIndex((record) => record.id === id)
   if (index >= 0) requestedPage.value = Math.floor(index / pageSize)
@@ -330,7 +262,6 @@ async function shareView() {
       focus: focusedId.value || undefined,
       ctx: showCtx.value ? undefined : 'off',
       points: showPoints.value ? undefined : 'off',
-      boundary: showGeometry.value ? undefined : 'off',
     },
   })
   const link = new URL(target.href, window.location.href).href
@@ -424,8 +355,6 @@ function locateCoordinate() {
         ref="globe"
         :points="matches"
         :selected-id="focusedId"
-        :geometry="geometryRing"
-        :show-geometry="showGeometry"
         :show-ctx="showCtx"
         :show-points="showPoints"
         @select="select"
@@ -477,13 +406,6 @@ function locateCoordinate() {
         <button type="button" class="text-button" @click="shareFallback = ''">关闭</button>
       </div>
       <p v-else-if="shareNotice" class="share-view-notice" role="status">{{ shareNotice }}</p>
-      <p
-        v-if="focusedRecord && geometryState === 'ready'"
-        class="globe-geometry-status"
-        aria-live="polite"
-      >
-        {{ geometryLabel }}
-      </p>
       <form v-if="coordinateOpen" class="coordinate-panel" @submit.prevent="locateCoordinate">
         <label>
           经度
@@ -829,12 +751,6 @@ function locateCoordinate() {
     bottom: auto;
     left: 0;
     right: auto;
-  }
-  .has-ctx .globe-geometry-status {
-    bottom: 62px;
-    background: var(--surface);
-    color: var(--text-secondary);
-    padding: 2px 6px;
   }
 }
 .explore-actions {
