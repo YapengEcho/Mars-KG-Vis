@@ -4,7 +4,16 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import realTextureUrl from '../assets/mars.webp'
 import { CtxSurface, type CtxState } from '../lib/ctxSurface'
-import { scaleAt, scaleDistance, type GlobeScale } from '../lib/globeScales'
+import {
+  catalogCellDistance,
+  groundScale,
+  maxGlobeDistance,
+  scaleAt,
+  scaleDistance,
+  type GlobeScale,
+  type GlobeSnapshot,
+} from '../lib/globeScales'
+import { catalogCellBounds, catalogCellSize } from '../lib/catalogGrid'
 import {
   CTX_START_DISTANCE,
   GLOBE_FOV,
@@ -21,7 +30,6 @@ import {
   normalizeLongitude,
 } from '../lib/marsCoordinates'
 import { typeInfo, type SlideType } from '../types'
-import type { Ring } from '../lib/geometry'
 
 interface GlobePoint {
   id: string
@@ -35,10 +43,10 @@ const props = withDefaults(
   defineProps<{
     points: GlobePoint[]
     selectedId?: string
-    geometry?: Ring | null
-    showGeometry?: boolean
+    showCtx?: boolean
+    showPoints?: boolean
   }>(),
-  { geometry: null, showGeometry: true },
+  { showCtx: true, showPoints: true },
 )
 const emit = defineEmits<{
   select: [id: string]
@@ -49,6 +57,7 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null)
 const failed = ref(false)
 const ready = ref(false)
+const scaleBar = ref<ReturnType<typeof groundScale>>()
 const usablePoints = computed(() => props.points.filter(isMarsCoordinate))
 const selected = computed(() => usablePoints.value.find((point) => point.id === props.selectedId))
 const radius = GLOBE_RADIUS
@@ -78,7 +87,6 @@ let markerDirections: THREE.Vector3[] = []
 let markerScale = 1
 let selectedRing: THREE.Mesh | undefined
 let selectionDot: THREE.Mesh | undefined
-let boundaryLines: THREE.LineSegments | undefined
 let resizeObserver: ResizeObserver | undefined
 let intersectionObserver: IntersectionObserver | undefined
 let motionPreference: MediaQueryList | undefined
@@ -317,6 +325,7 @@ function rebuildMarkers(): void {
       markers!.setColorAt(index, new THREE.Color(colorForType(point.type)))
     })
     placeMarkers(markerScale)
+    markers.visible = props.showPoints
     if (markers.instanceColor) markers.instanceColor.needsUpdate = true
     scene.add(markers)
   }
@@ -366,38 +375,10 @@ function focusCoordinate(longitude: number, latitude: number): void {
   flyTo(longitude, latitude)
 }
 
-/** Outline the selected record on the surface, skipping antimeridian jumps. */
-function rebuildBoundary(): void {
-  if (!scene) return
-  if (boundaryLines) {
-    scene.remove(boundaryLines)
-    boundaryLines.geometry.dispose()
-    ;(boundaryLines.material as THREE.Material).dispose()
-    boundaryLines = undefined
-  }
-  const ring = props.geometry
-  if (!props.showGeometry || !ring || ring.length < 3) return
-  const vertices: number[] = []
-  const addSegment = (from: Ring[number], to: Ring[number]): void => {
-    if (Math.abs(from[0] - to[0]) > 180) return
-    vertices.push(...lonLatToCartesian(from[0], from[1], radius + 0.012))
-    vertices.push(...lonLatToCartesian(to[0], to[1], radius + 0.012))
-  }
-  for (let index = 1; index < ring.length; index++) addSegment(ring[index - 1]!, ring[index]!)
-  addSegment(ring[ring.length - 1]!, ring[0]!)
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
-  boundaryLines = new THREE.LineSegments(
-    geometry,
-    new THREE.LineBasicMaterial({ color: '#ffd9a0', transparent: true, opacity: 0.95 }),
-  )
-  scene.add(boundaryLines)
-}
-
 function updateSelection(shouldFocus = true): void {
   if (!selectedRing || !selectionDot) return
   const point = selected.value
-  selectedRing.visible = selectionDot.visible = Boolean(point)
+  selectedRing.visible = selectionDot.visible = props.showPoints && Boolean(point)
   if (!point) return
   const position = new THREE.Vector3(
     ...lonLatToCartesian(point.longitude, point.latitude, radius + 0.001 + 0.035 * markerScale),
@@ -444,6 +425,30 @@ function selectScale(scale: GlobeScale): void {
   else zoomTransition = { from: camera.position.length(), to, start: performance.now() }
   controls.update()
 }
+
+function getView(): GlobeSnapshot | null {
+  if (!camera || failed.value) return null
+  const { x, y, z } = camera.position
+  return { ...cartesianToLonLat(x, y, z), distance: camera.position.length() }
+}
+
+function restoreView(view: GlobeSnapshot): void {
+  if (!camera || !controls || failed.value) return
+  cancelFlight()
+  const distance = THREE.MathUtils.clamp(view.distance, controls.minDistance, controls.maxDistance)
+  const latitude = THREE.MathUtils.clamp(view.latitude, -89.9999, 89.9999)
+  camera.position.set(...lonLatToCartesian(view.longitude, latitude, distance))
+  controls.update()
+}
+
+function focusCell(index: number): void {
+  const { west, south, east, north } = catalogCellBounds(index)
+  restoreView({
+    longitude: (west + east) / 2,
+    latitude: (south + north) / 2,
+    distance: catalogCellDistance(viewWidth, viewHeight, catalogCellSize),
+  })
+}
 function retryImagery(): void {
   ctxLayer?.retry()
 }
@@ -464,6 +469,9 @@ defineExpose({
   focusPoint,
   focusCoordinate,
   selectScale,
+  getView,
+  restoreView,
+  focusCell,
   retryImagery,
   supportsImagery,
 })
@@ -500,7 +508,7 @@ function cancelFlight(): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
-  if (!pointerStart || !renderer || !renderCamera || !markers) return
+  if (!pointerStart || !renderer || !renderCamera || !markers?.visible) return
   const distance = Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y)
   pointerStart = undefined
   if (distance > 7) return
@@ -543,6 +551,11 @@ function resize(): void {
 function updateGlobeView(now: number): void {
   if (!camera || !renderCamera || !controls) return
   const distance = camera.position.length()
+  if (viewHeight > 0) {
+    const scale = groundScale(distance, viewHeight)
+    if (scale.label !== scaleBar.value?.label || scale.width !== scaleBar.value?.width)
+      scaleBar.value = scale
+  }
   const currentScale = scaleAt(distance, viewHeight)
   if (currentScale !== lastScale) {
     lastScale = currentScale
@@ -574,8 +587,8 @@ function updateGlobeView(now: number): void {
   lastTileDirection.copy(viewDirection)
   const center = cartesianToLonLat(viewDirection.x, viewDirection.y, viewDirection.z)
   ctxLayer?.update(
-    distance <= CTX_START_DISTANCE,
-    tilesInView(center, distance, viewWidth, viewHeight),
+    props.showCtx && distance <= CTX_START_DISTANCE,
+    props.showCtx ? tilesInView(center, distance, viewWidth, viewHeight) : [],
   )
 }
 
@@ -664,7 +677,7 @@ onMounted(() => {
     controls.rotateSpeed = 0.6
     controls.zoomSpeed = 0.8
     controls.minDistance = nativeZoomDistance(host.value.clientHeight)
-    controls.maxDistance = 8.5
+    controls.maxDistance = maxGlobeDistance
     controls.update()
     motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
     updateMotionPreference()
@@ -675,7 +688,6 @@ onMounted(() => {
     addGlobe()
     ctxLayer = new CtxSurface(scene, (state, level) => emit('imagery', state, level))
     rebuildMarkers()
-    rebuildBoundary()
     updateSelection()
     resizeObserver = new ResizeObserver(resize)
     resizeObserver.observe(host.value)
@@ -704,7 +716,19 @@ watch(
   () => props.selectedId,
   () => updateSelection(),
 )
-watch(() => [props.geometry, props.showGeometry], rebuildBoundary, { deep: true })
+watch(
+  () => props.showCtx,
+  () => {
+    lastTileDistance = -1
+  },
+)
+watch(
+  () => props.showPoints,
+  (visible) => {
+    if (markers) markers.visible = visible
+    updateSelection(false)
+  },
+)
 
 onBeforeUnmount(() => {
   ctxLayer?.dispose()
@@ -724,11 +748,6 @@ onBeforeUnmount(() => {
   scene?.traverse((object) => {
     if (object instanceof THREE.Mesh) disposeMesh(object)
   })
-  if (boundaryLines) {
-    boundaryLines.geometry.dispose()
-    ;(boundaryLines.material as THREE.Material).dispose()
-    boundaryLines = undefined
-  }
   markers?.dispose()
   trackedTextures.forEach((texture) => texture.dispose())
   renderer?.dispose()
@@ -762,7 +781,7 @@ function fallbackPosition(point: GlobePoint): Record<string, string> {
         <span class="map-equator">0°</span>
         <span class="map-south">90°S</span>
         <button
-          v-for="point in usablePoints"
+          v-for="point in showPoints ? usablePoints : []"
           :key="point.id"
           type="button"
           class="map-point"
@@ -778,6 +797,15 @@ function fallbackPosition(point: GlobePoint): Record<string, string> {
     <div v-else-if="!ready" class="globe-loading" role="status">正在准备火星球…</div>
     <div v-if="selected" class="globe-coordinate" aria-live="polite">
       {{ formatMarsCoordinate(selected) }}
+    </div>
+    <div
+      v-if="ready && !failed && scaleBar"
+      class="globe-scale-bar"
+      aria-label="地面比例尺"
+      :title="'视野中心的近似地面距离'"
+    >
+      <span>{{ scaleBar.label }}</span>
+      <i :style="{ width: scaleBar.width + 'px' }" aria-hidden="true"></i>
     </div>
   </div>
 </template>
@@ -826,6 +854,27 @@ function fallbackPosition(point: GlobePoint): Record<string, string> {
   font-size: 12px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
+}
+.globe-scale-bar {
+  position: absolute;
+  right: 18px;
+  bottom: 15px;
+  display: grid;
+  justify-items: center;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: rgb(15 13 11 / 86%);
+  color: #f8f3eb;
+  font-size: 11px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.globe-scale-bar i {
+  height: 4px;
+  margin-top: 2px;
+  border-inline: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
 }
 .globe-fallback {
   position: absolute;

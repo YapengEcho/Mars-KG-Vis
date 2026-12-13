@@ -1,4 +1,5 @@
-import { CTX_START_DISTANCE, nativeZoomDistance } from './ctxTiles'
+import { CTX_START_DISTANCE, GLOBE_RADIUS, globeView, nativeZoomDistance } from './ctxTiles'
+import { isMarsCoordinate, MARS_RADIUS_KM, type MarsCoordinate } from './marsCoordinates'
 
 export const globeScales = [
   { id: 'global', label: '全球' },
@@ -8,6 +9,51 @@ export const globeScales = [
 ] as const
 
 export type GlobeScale = (typeof globeScales)[number]['id']
+export const maxGlobeDistance = 8.5
+
+export interface GlobeSnapshot extends MarsCoordinate {
+  distance: number
+}
+
+export function parseGlobeSnapshot(value: unknown): GlobeSnapshot | null {
+  if (typeof value !== 'string') return null
+  const parts = value.split(',')
+  if (parts.length !== 3 || parts.some((part) => !part.trim())) return null
+  const [longitude, latitude, distance] = parts.map(Number)
+  const snapshot = { longitude, latitude, distance }
+  return isMarsCoordinate(snapshot) && distance > 0 && distance <= maxGlobeDistance
+    ? snapshot
+    : null
+}
+
+export function formatGlobeSnapshot({ longitude, latitude, distance }: GlobeSnapshot): string {
+  return [longitude.toFixed(5), latitude.toFixed(5), distance.toFixed(7)].join(',')
+}
+
+export function catalogCellDistance(width: number, height: number, size: number): number {
+  const floor = globeView(0).distance
+  const { tangent } = globeView(floor)
+  // Fit an enclosing circle around the cell, with room for the map controls.
+  const angle = ((size / Math.SQRT2) * Math.PI) / 180
+  const span = GLOBE_RADIUS * Math.sin(angle)
+  const depth = GLOBE_RADIUS * Math.cos(angle)
+  const usableTangent = 0.8 * Math.min(1, width / height) * tangent
+  if (!usableTangent) return maxGlobeDistance
+  const farDistance = span / usableTangent + depth
+  return farDistance >= floor ? farDistance : (floor * span) / ((floor - depth) * usableTangent)
+}
+
+export function groundScale(distance: number, height: number) {
+  const view = globeView(distance)
+  const metersPerPixel =
+    (2 * view.tangent * (view.distance - GLOBE_RADIUS) * MARS_RADIUS_KM * 1000) /
+    (GLOBE_RADIUS * height)
+  const limit = metersPerPixel * 90
+  const magnitude = 10 ** Math.floor(Math.log10(limit))
+  const meters = (limit >= 5 * magnitude ? 5 : limit >= 2 * magnitude ? 2 : 1) * magnitude
+  const label = meters >= 1000 ? `${meters / 1000} km` : `${meters} m`
+  return { label, width: Math.round(meters / metersPerPixel) }
+}
 
 // Anchor shortcuts to the pixel size on this viewport. Wheel and pinch zoom
 // continuously between them. One tile level doubles the linear resolution.

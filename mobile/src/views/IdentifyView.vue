@@ -165,9 +165,7 @@ onBeforeUnmount(() => {
   <section class="content-view identify-view">
     <div class="page-heading">
       <h1>滑坡识别</h1>
-      <p v-if="mode === 'detect'">
-        上传整幅 CTX 裁图，先检测候选框，再对每个框判断类型。
-      </p>
+      <p v-if="mode === 'detect'">在 CTX 影像中定位疑似滑坡，并判断候选类型。</p>
       <p v-else>上传裁好的 CTX 影像。先筛查是否含滑坡，再判断类型。</p>
     </div>
     <nav class="mode-tabs" aria-label="识别方式">

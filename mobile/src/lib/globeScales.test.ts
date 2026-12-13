@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { globeScales, scaleAt, scaleDistance } from './globeScales'
+import {
+  catalogCellDistance,
+  formatGlobeSnapshot,
+  globeScales,
+  groundScale,
+  parseGlobeSnapshot,
+  scaleAt,
+  scaleDistance,
+} from './globeScales'
 import { nativeZoomDistance } from './ctxTiles'
 
 describe('globe scale shortcuts', () => {
@@ -12,5 +20,23 @@ describe('globe scale shortcuts', () => {
       last = distance
     }
     expect(last).toBe(nativeZoomDistance(height))
+  })
+
+  it('restores a shared view without rounding away a CTX pixel', () => {
+    const snapshot = { longitude: -82.122833, latitude: -4.759444, distance: 0.00521 }
+    expect(parseGlobeSnapshot(formatGlobeSnapshot(snapshot))).toEqual({
+      longitude: -82.12283,
+      latitude: -4.75944,
+      distance: 0.00521,
+    })
+    expect(parseGlobeSnapshot('0,91,0.02')).toBeNull()
+    expect(parseGlobeSnapshot(',,2')).toBeNull()
+    expect(parseGlobeSnapshot('0,0,9')).toBeNull()
+  })
+
+  it('widens the fit on narrow views and shows a shorter real distance near the surface', () => {
+    expect(catalogCellDistance(220, 500, 10)).toBeGreaterThan(catalogCellDistance(840, 500, 10))
+    expect(groundScale(6.7, 500).label).toMatch(/km$/)
+    expect(groundScale(nativeZoomDistance(500), 500).label).toMatch(/^\d+ m$/)
   })
 })

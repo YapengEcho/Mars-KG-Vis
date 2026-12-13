@@ -92,6 +92,10 @@ export function findSlide(records: Slide[], key: string): Slide | undefined {
   return records.find((r) => r.id.toLocaleLowerCase() === term || String(r.sourceId ?? '') === term)
 }
 
+export function parseSlideType(value: unknown): SlideType | '' {
+  return slideTypes.find((type) => type === value) ?? ''
+}
+
 /** Nearest catalog record to a coordinate, with its great-circle distance in km. */
 export function nearestSlide(
   records: Slide[],
