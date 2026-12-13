@@ -95,13 +95,17 @@ function credentialStores(): Storage[] {
 function savedSession(): Session | null {
   const [store, legacy] = credentialStores()
   try {
-    const raw = store?.getItem(sessionKey) ?? legacy?.getItem(sessionKey) ?? null
+    const storedRaw = store?.getItem(sessionKey) ?? null
+    const legacyRaw = legacy?.getItem(sessionKey) ?? null
+    const raw = storedRaw ?? legacyRaw
     if (!raw) return null
     const value = JSON.parse(raw) as Session
     if (!value.token || !Number.isFinite(Date.parse(value.expiresAt))) throw new Error()
     if (Date.parse(value.expiresAt) <= Date.now()) throw new RecognitionError('AUTH_REQUIRED')
-    // Migrate the tab-scoped credential so records survive closing and reopening the app.
-    if (legacy?.getItem(sessionKey)) {
+    // Only migrate when the persistent store is empty. If both stores hold
+    // credentials they may belong to different device sessions, and deleting
+    // the tab-scoped one would make its history unreachable.
+    if (!storedRaw && legacyRaw) {
       try {
         store?.setItem(sessionKey, JSON.stringify(value))
         legacy.removeItem(sessionKey)
