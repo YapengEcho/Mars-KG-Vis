@@ -228,6 +228,55 @@ describe('device-scoped recognition', () => {
     expect(legacyMemory.get(key)).toBe(JSON.stringify(legacyCredential))
     expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer ' + credential.token)
   })
+  it('falls back to a valid tab credential when the persistent one expired', async () => {
+    const key = 'mars-atlas:recognition-session:v1:http://127.0.0.1:8001'
+    const expiredCredential = {
+      token: 'expired-device-session',
+      expiresAt: '2020-01-01T00:00:00Z',
+    }
+    const legacyCredential = {
+      token: 'legacy-device-session',
+      expiresAt: '2099-01-01T00:00:00Z',
+    }
+    const legacyMemory = new Map([[key, JSON.stringify(legacyCredential)]])
+    const legacy = {
+      getItem: (name: string) => legacyMemory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        legacyMemory.set(name, value)
+      },
+      removeItem: (name: string) => {
+        legacyMemory.delete(name)
+      },
+    }
+    memory.set(key, JSON.stringify(expiredCredential))
+    vi.stubGlobal('sessionStorage', legacy)
+    fetcher.mockResolvedValueOnce(response({ items: [], total: 0 }))
+    await recognitionHistory()
+    expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer legacy-device-session')
+    expect(memory.get(key)).toBe(JSON.stringify(legacyCredential))
+    expect(legacyMemory.has(key)).toBe(false)
+  })
+  it('reports expiry only when both stored credentials are expired', async () => {
+    const key = 'mars-atlas:recognition-session:v1:http://127.0.0.1:8001'
+    const expiredCredential = {
+      token: 'expired-device-session',
+      expiresAt: '2020-01-01T00:00:00Z',
+    }
+    const legacyMemory = new Map([[key, JSON.stringify(expiredCredential)]])
+    const legacy = {
+      getItem: (name: string) => legacyMemory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        legacyMemory.set(name, value)
+      },
+      removeItem: (name: string) => {
+        legacyMemory.delete(name)
+      },
+    }
+    memory.set(key, JSON.stringify(expiredCredential))
+    vi.stubGlobal('sessionStorage', legacy)
+    await expect(recognitionHistory()).rejects.toThrow('凭据已失效')
+    expect(fetcher).not.toHaveBeenCalled()
+  })
   it('does not silently replace a rejected credential or lose its history', async () => {
     memory.set(
       'mars-atlas:recognition-session:v1:http://127.0.0.1:8001',

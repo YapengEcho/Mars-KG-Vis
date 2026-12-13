@@ -92,28 +92,37 @@ function credentialStores(): Storage[] {
   if (typeof sessionStorage !== 'undefined') stores.push(sessionStorage)
   return stores
 }
+function parseSession(raw: string): Session {
+  const value = JSON.parse(raw) as Session
+  if (!value.token || !Number.isFinite(Date.parse(value.expiresAt))) throw new Error()
+  return value
+}
+function expired(value: Session): boolean {
+  return Date.parse(value.expiresAt) <= Date.now()
+}
 function savedSession(): Session | null {
   const [store, legacy] = credentialStores()
   try {
     const storedRaw = store?.getItem(sessionKey) ?? null
     const legacyRaw = legacy?.getItem(sessionKey) ?? null
-    const raw = storedRaw ?? legacyRaw
-    if (!raw) return null
-    const value = JSON.parse(raw) as Session
-    if (!value.token || !Number.isFinite(Date.parse(value.expiresAt))) throw new Error()
-    if (Date.parse(value.expiresAt) <= Date.now()) throw new RecognitionError('AUTH_REQUIRED')
-    // Only migrate when the persistent store is empty. If both stores hold
-    // credentials they may belong to different device sessions, and deleting
-    // the tab-scoped one would make its history unreachable.
-    if (!storedRaw && legacyRaw) {
-      try {
-        store?.setItem(sessionKey, JSON.stringify(value))
-        legacy.removeItem(sessionKey)
-      } catch {
-        // Keep the legacy credential for this tab when the persistent store is unavailable.
+    const storedValue = storedRaw ? parseSession(storedRaw) : null
+    const legacyValue = legacyRaw ? parseSession(legacyRaw) : null
+    if (storedValue && !expired(storedValue)) return storedValue
+    if (legacyValue && !expired(legacyValue)) {
+      // The persistent credential is missing or expired, so promote the still
+      // valid tab credential; otherwise it would be lost on the next app start.
+      if (store) {
+        try {
+          store.setItem(sessionKey, JSON.stringify(legacyValue))
+          legacy?.removeItem(sessionKey)
+        } catch {
+          // Keep the legacy credential for this tab when the persistent store is unavailable.
+        }
       }
+      return legacyValue
     }
-    return value
+    if (storedValue || legacyValue) throw new RecognitionError('AUTH_REQUIRED')
+    return null
   } catch (e) {
     if (e instanceof RecognitionError) throw e
     throw new Error('无法读取会话凭据，请允许当前页面使用本地存储。')
