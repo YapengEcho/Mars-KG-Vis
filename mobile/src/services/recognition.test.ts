@@ -29,7 +29,8 @@ const response = (body: unknown, status = 200) =>
 beforeEach(() => {
   memory.clear()
   vi.clearAllMocks()
-  vi.stubGlobal('sessionStorage', storage)
+  vi.stubGlobal('localStorage', storage)
+  vi.stubGlobal('sessionStorage', undefined)
   vi.stubGlobal('fetch', fetcher)
 })
 
@@ -184,6 +185,97 @@ describe('device-scoped recognition', () => {
     })
     await expect(submitRecognition(new File(['x'], 'x.png'))).rejects.toThrow('图片未提交')
     expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+  it('migrates a tab-scoped credential so history survives an app restart', async () => {
+    const key = 'mars-atlas:recognition-session:v1:http://127.0.0.1:8001'
+    const legacyMemory = new Map([[key, JSON.stringify(credential)]])
+    const legacy = {
+      getItem: (name: string) => legacyMemory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        legacyMemory.set(name, value)
+      },
+      removeItem: (name: string) => {
+        legacyMemory.delete(name)
+      },
+    }
+    vi.stubGlobal('sessionStorage', legacy)
+    fetcher.mockResolvedValueOnce(response({ items: [], total: 0 }))
+    await recognitionHistory()
+    expect(memory.get(key)).toBe(JSON.stringify(credential))
+    expect(legacyMemory.has(key)).toBe(false)
+  })
+  it('keeps a different tab-scoped credential instead of overwriting it', async () => {
+    const key = 'mars-atlas:recognition-session:v1:http://127.0.0.1:8001'
+    const legacyCredential = {
+      token: 'legacy-device-session',
+      expiresAt: '2099-01-01T00:00:00Z',
+    }
+    const legacyMemory = new Map([[key, JSON.stringify(legacyCredential)]])
+    const legacy = {
+      getItem: (name: string) => legacyMemory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        legacyMemory.set(name, value)
+      },
+      removeItem: (name: string) => {
+        legacyMemory.delete(name)
+      },
+    }
+    memory.set(key, JSON.stringify(credential))
+    vi.stubGlobal('sessionStorage', legacy)
+    fetcher.mockResolvedValueOnce(response({ items: [], total: 0 }))
+    await recognitionHistory()
+    expect(memory.get(key)).toBe(JSON.stringify(credential))
+    expect(legacyMemory.get(key)).toBe(JSON.stringify(legacyCredential))
+    expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer ' + credential.token)
+  })
+  it('falls back to a valid tab credential when the persistent one expired', async () => {
+    const key = 'mars-atlas:recognition-session:v1:http://127.0.0.1:8001'
+    const expiredCredential = {
+      token: 'expired-device-session',
+      expiresAt: '2020-01-01T00:00:00Z',
+    }
+    const legacyCredential = {
+      token: 'legacy-device-session',
+      expiresAt: '2099-01-01T00:00:00Z',
+    }
+    const legacyMemory = new Map([[key, JSON.stringify(legacyCredential)]])
+    const legacy = {
+      getItem: (name: string) => legacyMemory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        legacyMemory.set(name, value)
+      },
+      removeItem: (name: string) => {
+        legacyMemory.delete(name)
+      },
+    }
+    memory.set(key, JSON.stringify(expiredCredential))
+    vi.stubGlobal('sessionStorage', legacy)
+    fetcher.mockResolvedValueOnce(response({ items: [], total: 0 }))
+    await recognitionHistory()
+    expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer legacy-device-session')
+    expect(memory.get(key)).toBe(JSON.stringify(legacyCredential))
+    expect(legacyMemory.has(key)).toBe(false)
+  })
+  it('reports expiry only when both stored credentials are expired', async () => {
+    const key = 'mars-atlas:recognition-session:v1:http://127.0.0.1:8001'
+    const expiredCredential = {
+      token: 'expired-device-session',
+      expiresAt: '2020-01-01T00:00:00Z',
+    }
+    const legacyMemory = new Map([[key, JSON.stringify(expiredCredential)]])
+    const legacy = {
+      getItem: (name: string) => legacyMemory.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        legacyMemory.set(name, value)
+      },
+      removeItem: (name: string) => {
+        legacyMemory.delete(name)
+      },
+    }
+    memory.set(key, JSON.stringify(expiredCredential))
+    vi.stubGlobal('sessionStorage', legacy)
+    await expect(recognitionHistory()).rejects.toThrow('凭据已失效')
+    expect(fetcher).not.toHaveBeenCalled()
   })
   it('does not silently replace a rejected credential or lose its history', async () => {
     memory.set(
