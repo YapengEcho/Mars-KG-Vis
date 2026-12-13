@@ -1129,7 +1129,7 @@ main {
   }
 }
 
-/* Week 3: geometry toggle and coordinate locator */
+/* Week 3: globe tools and coordinate locator */
 .globe-tools .icon-button:disabled {
   cursor: not-allowed;
   color: var(--muted);
@@ -1141,15 +1141,6 @@ main {
 .globe-tools .icon-button[aria-pressed='true'] {
   color: var(--accent);
   background: var(--color-retained-22);
-}
-.globe-geometry-status {
-  position: absolute;
-  left: 0;
-  bottom: 36px;
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-  pointer-events: none;
 }
 .coordinate-panel {
   position: absolute;
