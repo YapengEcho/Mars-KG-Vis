@@ -38,6 +38,9 @@ dashscope.key
 # Course PDFs (local only, watermarked slides)
 Python*.pdf
 
+# Device recordings are delivered separately
+docs/week8/media/*.mp4
+
 # Model & feature artifacts (reports/scripts stay tracked, large binaries do not)
 *.pt
 runs/**/*.npz
