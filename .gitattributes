@@ -1,4 +1,16 @@
-* text=auto
+﻿* text=auto
 mobile/android/gradlew text eol=lf
 *.bat text eol=crlf
 *.jar binary
+# 冻结与核对相关的文本统一按 LF 存储与检出：
+# 哈希计算时还会把 CRLF 归一成 LF，这两道保险共同保证 Windows/Linux 得到同一个哈希。
+mobile/src/content/atlas.json text eol=lf
+examples/catalog.real-subset.json text eol=lf
+examples/recognition.samples.json text eol=lf
+docs/week3/atlas.md text eol=lf
+docs/week8/* text eol=lf
+scripts/freeze_release.py text eol=lf
+scripts/check_week8_retrieval.py text eol=lf
+scripts/test_freeze_release.py text eol=lf
+scripts/test_check_week8_retrieval.py text eol=lf
+*.png binary
