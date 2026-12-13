@@ -73,7 +73,7 @@
 
 | 文件类型 | 规则 | 例子 |
 | --- | --- | --- |
-| 文本（`.json`、`.md`、`.py`、`.csv`、`.jsonl`） | 先把 `\\r\\n` 归一成 `\\n` 再算 SHA-256 | `atlas.json`、`atlas-content.json` |
+| 文本（`.json`、`.md`、`.py`、`.csv`、`.jsonl`） | 先把 `\r\n` 归一成 `\n` 再算 SHA-256 | `atlas.json`、`atlas-content.json` |
 | 二进制（`.png` 等） | 按原始字节，不做任何改写 | 8 张公开预览、PNG 样例 |
 
 归一后的文本哈希**等于 git blob 的 SHA-256**（blob 本身就是 LF），这一点由 `test_frozen_text_hash_matches_git_blob` 守着；`test_text_hash_ignores_crlf` 与 `test_binary_hash_keeps_raw_bytes` 分别守两个方向。
