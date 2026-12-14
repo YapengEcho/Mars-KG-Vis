@@ -367,7 +367,10 @@ def export(
     (out / "atlas-retrieval.json").write_text(
         json.dumps(
             {
+                # 同时给两种叫法：`version` 是老调用方读的，`content_version` 与每条 doc 对齐，
+                # 免得有人把这里的 `version` 误当成目录版本（第 6 周踩过这个坑）。
                 "version": content["version"],
+                "content_version": content["version"],
                 "source": {
                     "id": source_document["id"],
                     "title": source_document["title"],

@@ -86,21 +86,50 @@ export class RecognitionError extends Error {
     super(messages[code] ?? '服务请求失败，请稍后重试。')
   }
 }
+function credentialStores(): Storage[] {
+  const stores: Storage[] = []
+  if (typeof localStorage !== 'undefined') stores.push(localStorage)
+  if (typeof sessionStorage !== 'undefined') stores.push(sessionStorage)
+  return stores
+}
+function parseSession(raw: string): Session {
+  const value = JSON.parse(raw) as Session
+  if (!value.token || !Number.isFinite(Date.parse(value.expiresAt))) throw new Error()
+  return value
+}
+function expired(value: Session): boolean {
+  return Date.parse(value.expiresAt) <= Date.now()
+}
 function savedSession(): Session | null {
+  const [store, legacy] = credentialStores()
   try {
-    const raw = sessionStorage.getItem(sessionKey)
-    if (!raw) return null
-    const value = JSON.parse(raw) as Session
-    if (!value.token || !Number.isFinite(Date.parse(value.expiresAt))) throw new Error()
-    if (Date.parse(value.expiresAt) <= Date.now()) throw new RecognitionError('AUTH_REQUIRED')
-    return value
+    const storedRaw = store?.getItem(sessionKey) ?? null
+    const legacyRaw = legacy?.getItem(sessionKey) ?? null
+    const storedValue = storedRaw ? parseSession(storedRaw) : null
+    const legacyValue = legacyRaw ? parseSession(legacyRaw) : null
+    if (storedValue && !expired(storedValue)) return storedValue
+    if (legacyValue && !expired(legacyValue)) {
+      // The persistent credential is missing or expired, so promote the still
+      // valid tab credential; otherwise it would be lost on the next app start.
+      if (store) {
+        try {
+          store.setItem(sessionKey, JSON.stringify(legacyValue))
+          legacy?.removeItem(sessionKey)
+        } catch {
+          // Keep the legacy credential for this tab when the persistent store is unavailable.
+        }
+      }
+      return legacyValue
+    }
+    if (storedValue || legacyValue) throw new RecognitionError('AUTH_REQUIRED')
+    return null
   } catch (e) {
     if (e instanceof RecognitionError) throw e
-    throw new Error('无法读取会话凭据，请允许当前页面使用会话存储。')
+    throw new Error('无法读取会话凭据，请允许当前页面使用本地存储。')
   }
 }
 export function resetRecognitionSession() {
-  sessionStorage.removeItem(sessionKey)
+  for (const store of credentialStores()) store.removeItem(sessionKey)
 }
 /**
  * Device credential for a chat request that explains a selected task.
@@ -143,11 +172,11 @@ async function session(create: boolean): Promise<Session | null> {
       const value = (await response.json()) as Session
       if (!value.token || !Number.isFinite(Date.parse(value.expiresAt)))
         throw new Error('会话建立失败。')
-      // Do not submit a picture unless the credential is safely retained for polling/history.
+      // Do not submit a picture unless the credential is retained across app restarts.
       try {
-        sessionStorage.setItem(sessionKey, JSON.stringify(value))
+        localStorage.setItem(sessionKey, JSON.stringify(value))
       } catch {
-        throw new Error('无法保存会话凭据，图片未提交。请允许当前页面使用会话存储。')
+        throw new Error('无法保存会话凭据，图片未提交。请允许当前页面使用本地存储。')
       }
       return value
     })().finally(() => {
