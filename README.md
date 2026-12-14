@@ -1,12 +1,14 @@
-# Mars-KG-Vis
+# 火星滑坡检测与分类识别可视化系统
+
+[课程验收报告](docs/week8/leader-report.md) · [部署与复验](docs/week8/deployment.md) · [Android 真机记录](docs/week8/README.md#移动端候选包与真机回归) · [助手问答](docs/week8/assistant-acceptance.md)
 
 火星滑坡探索移动端，支持火星球浏览、目录查询、类型图鉴与点位收藏。
 
-[在线课程演示](https://alanspace.cn/mars/)展示完整编目、四类图鉴和统计图，并接入单图识别与资料问答。仓库按公开样例范围提供可独立运行的本地版本。
+[在线系统](https://alanspace.cn/mars/)提供完整编目、四类图鉴、统计图、单图识别、[CTX 裁图检测](https://alanspace.cn/mars/#/recognize?mode=detect)和滑坡助手。仓库按公开样例范围提供可独立运行的本地版本。
 
 仓库另保留滑坡检测与四分类的[模型研究代码及结果说明](docs/research/README.md)，包括人工修框、数据导出、训练对照与联合评估。配置本机模型服务后，客户端可提交单滑坡图片、查询四类分数和回看识别记录；权重单独交接。
 
-组员可以在[第 7、8 周验收计划](docs/week7/README.md)查看在审 PR、负责人和真机联调顺序。此前的安排见[分工记录](分工.md)。
+历次任务、联调和分工见[分工记录](分工.md)与[第 7、8 周验收计划](docs/week7/README.md)。
 
 ## 当前功能
 
