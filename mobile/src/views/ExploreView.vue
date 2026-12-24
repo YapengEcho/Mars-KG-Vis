@@ -173,7 +173,7 @@ onMounted(() => {
     cell.value === null &&
     atlas.state.catalog.records[0]
   )
-    globe.value?.focusPoint(atlas.state.catalog.records[0].id)
+    globe.value?.focusPoint(atlas.state.catalog.records[0].id, false)
 })
 watch(
   () => route.query.ctx,
@@ -352,6 +352,7 @@ function locateCoordinate() {
             :key="scale.id"
             type="button"
             :aria-pressed="currentScale === scale.id"
+            @pointerdown="globe?.warmScale(scale.id)"
             @click="globe?.selectScale(scale.id)"
           >
             {{ scale.label }}

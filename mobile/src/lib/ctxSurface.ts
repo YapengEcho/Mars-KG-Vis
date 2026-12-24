@@ -91,6 +91,7 @@ export class CtxSurface {
   private errors = new Map<string, 'tile' | 'network'>()
   private targets: CtxTile[] = []
   private eligible = new Set<string>()
+  private warming = new Set<string>()
   private enabled = false
   private disposed = false
   private paused = false
@@ -99,7 +100,11 @@ export class CtxSurface {
   private centerLevel: number | null = null
   private report: (state: CtxState, centerLevel: number | null) => void
 
-  constructor(scene: THREE.Scene, report: (state: CtxState, centerLevel: number | null) => void) {
+  constructor(
+    scene: THREE.Scene,
+    report: (state: CtxState, centerLevel: number | null) => void,
+    private readonly invalidate?: () => void,
+  ) {
     this.report = report
     scene.add(this.group)
     window.addEventListener('offline', this.onConnectionChange)
@@ -126,6 +131,38 @@ export class CtxSurface {
     }
   }
 
+  // Only an explicit location or scale gesture can warm a global view.
+  // Use the same request slots as normal display, without changing imagery status.
+  warm(tiles: CtxTile[]) {
+    const connection = (
+      navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }
+    ).connection
+    if (
+      this.disposed ||
+      this.enabled ||
+      this.offline ||
+      this.paused ||
+      connection?.saveData ||
+      ['slow-2g', '2g'].includes(connection?.effectiveType ?? '')
+    )
+      return
+    const targets = tiles.slice(0, MAX_REQUESTS)
+    const keys = new Set(targets.map(ctxKey))
+    for (const key of this.warming) if (!keys.has(key)) this.requests.get(key)?.abort()
+    this.warming = keys
+    for (const tile of targets) {
+      const key = ctxKey(tile)
+      if (this.requests.size >= MAX_REQUESTS) break
+      if (!this.requests.has(key) && !this.cache.has(key) && !recentImage(key))
+        void this.load(key, tile)
+    }
+  }
+
+  cancelWarm() {
+    for (const key of this.warming) this.requests.get(key)?.abort()
+    this.warming.clear()
+  }
+
   update(active: boolean, tiles: CtxTile[]) {
     if (this.disposed) return
     // Stable tile order means the same center priority and coverage during a pinch.
@@ -136,6 +173,7 @@ export class CtxSurface {
           tiles.every((tile, i) => ctxKey(tile) === ctxKey(this.targets[i]!))))
     )
       return
+    this.warming.clear()
     this.enabled = active
     this.targets = active ? tiles : []
     for (const tile of this.targets) {
@@ -240,6 +278,8 @@ export class CtxSurface {
         disposeMesh(mesh)
       }
     }
+    // A non-central tile can arrive without changing the loading indicator.
+    this.invalidate?.()
     let next: CtxState
     if (!this.enabled) next = 'off'
     else if (!this.targets.length) next = 'outside'
@@ -283,7 +323,11 @@ export class CtxSurface {
       const image = new Image()
       image.src = objectUrl
       await image.decode()
-      if (!controller.signal.aborted && !this.disposed && this.eligible.has(key)) {
+      if (
+        !controller.signal.aborted &&
+        !this.disposed &&
+        (this.eligible.has(key) || this.warming.has(key))
+      ) {
         const mesh = tileMesh(tile, image)
         remember(key, response, image)
         this.group.add(mesh)
@@ -296,6 +340,7 @@ export class CtxSurface {
       if (objectUrl) URL.revokeObjectURL(objectUrl)
       window.clearTimeout(timer)
       this.requests.delete(key)
+      this.warming.delete(key)
       this.refresh()
     }
   }

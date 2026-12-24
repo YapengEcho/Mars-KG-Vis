@@ -233,3 +233,41 @@ it('reuses only cacheable imagery on a fresh scene and expires it', async () => 
   layer = new CtxSurface(new THREE.Scene(), (state) => states.push(state))
   expect(layer.hasAll(targets)).toBe(false)
 })
+
+it('warms only four tiles without painting them and hands a pending request to the live view', async () => {
+  const pending: Array<{ signal: AbortSignal; finish: (response: Response) => void }> = []
+  vi.stubGlobal(
+    'fetch',
+    (_: string, init: RequestInit) =>
+      new Promise<Response>((finish) => {
+        pending.push({ signal: init.signal!, finish })
+      }),
+  )
+  const targets = Array.from({ length: 8 }, (_, col) => ({ level: 12, row: 1600, col }))
+  layer.warm(targets)
+  layer.warm(targets)
+  expect(pending).toHaveLength(4)
+  pending[0]!.finish(image())
+  await vi.waitFor(() => expect(layer.hasAll(targets.slice(0, 1))).toBe(true))
+  expect(scene.children[0]!.children.some((m) => m.visible)).toBe(false)
+  expect(states).toEqual([])
+  layer.update(true, targets.slice(0, 2))
+  expect(pending[1]!.signal.aborted).toBe(false)
+  expect(pending[2]!.signal.aborted).toBe(true)
+  pending.slice(1).forEach((p) => p.finish(image()))
+  await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
+  expect(pending).toHaveLength(4)
+})
+
+it('skips speculative loading when saving data, paused or on slow connections', () => {
+  const fetchTile = vi.fn(async () => image())
+  vi.stubGlobal('fetch', fetchTile)
+  for (const connection of [{ saveData: true }, { effectiveType: '2g' }]) {
+    vi.stubGlobal('navigator', { onLine: true, connection })
+    layer.warm([tile])
+  }
+  vi.stubGlobal('navigator', { onLine: true })
+  layer.setPaused(true)
+  layer.warm([tile])
+  expect(fetchTile).not.toHaveBeenCalled()
+})

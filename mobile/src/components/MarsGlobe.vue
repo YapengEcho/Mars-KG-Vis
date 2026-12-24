@@ -110,6 +110,11 @@ let resizeObserver: ResizeObserver | undefined
 let intersectionObserver: IntersectionObserver | undefined
 let motionPreference: MediaQueryList | undefined
 let frame = 0
+let needsDraw = true
+const drawnPosition = new THREE.Vector3()
+function invalidate() {
+  needsDraw = true
+}
 let inView = true
 let reducedMotion = false
 let pointerStart: { x: number; y: number } | undefined
@@ -306,6 +311,7 @@ function loadRealTexture(): void {
     surfaceMaterial.map = texture
     surfaceMaterial.bumpMap = null
     surfaceMaterial.needsUpdate = true
+    invalidate()
     emit('basemap', 'ready')
   }
   loader.load(realTextureUrl, showTexture, undefined, () => {
@@ -323,6 +329,7 @@ function disposeMesh(mesh: THREE.Mesh): void {
 }
 
 function rebuildMarkers(): void {
+  invalidate()
   if (!scene) return
   if (markers) {
     scene.remove(markers)
@@ -364,7 +371,23 @@ function placeMarkers(scale: number): void {
   markers.computeBoundingSphere()
 }
 
-function flyTo(longitude: number, latitude: number): void {
+function warmScale(scale: GlobeScale, point?: MarsCoordinate) {
+  // A tap during a flight should reuse the destination, not fetch its midpoint.
+  if (!point && focusAnimation) return
+  const target = point ?? getView()
+  if (
+    !camera ||
+    !props.showCtx ||
+    !target ||
+    camera.position.length() <= CTX_START_DISTANCE ||
+    scale === 'global'
+  )
+    return
+  const distance = scaleDistance(scale, viewHeight, overviewPosition.length())
+  ctxLayer?.warm(tilesInView(target, distance, viewWidth, viewHeight))
+}
+
+function flyTo(longitude: number, latitude: number, warm = true): void {
   if (!camera) return
   zoomTransition = undefined
   const direction = new THREE.Vector3(
@@ -376,6 +399,7 @@ function flyTo(longitude: number, latitude: number): void {
     : []
   const cached = ctxLayer?.hasAll(tiles)
   if (tiles.length) ctxLayer?.update(true, tiles)
+  else if (warm) warmScale('detail', { longitude, latitude })
   lastTileDistance = -1
   nextTileCheck = 0
   if (reducedMotion || cached) {
@@ -391,10 +415,10 @@ function flyTo(longitude: number, latitude: number): void {
   }
 }
 
-function focusPoint(id: string): void {
+function focusPoint(id: string, warm = true): void {
   const point = usablePoints.value.find((item) => item.id === id)
   if (!point) return
-  flyTo(point.longitude, point.latitude)
+  flyTo(point.longitude, point.latitude, warm)
 }
 
 /** Rotate the globe so the given coordinate faces the camera. */
@@ -404,6 +428,7 @@ function focusCoordinate(longitude: number, latitude: number): void {
 }
 
 function updateSelection(shouldFocus = true): void {
+  invalidate()
   if (!selectedRing || !selectionDot) return
   const point = selected.value
   selectedRing.visible = selectionDot.visible = props.showPoints && Boolean(point)
@@ -490,6 +515,7 @@ function retryImagery(): void {
   ctxLayer?.retry()
 }
 function resetView(): void {
+  ctxLayer?.cancelWarm()
   pinned.value = undefined
   if (!camera) return
   zoomTransition = undefined
@@ -506,6 +532,7 @@ defineExpose({
   resetView,
   focusPoint,
   focusCoordinate,
+  warmScale,
   selectScale,
   getView,
   restoreView,
@@ -542,6 +569,7 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function cancelFlight(): void {
+  ctxLayer?.cancelWarm()
   zoomTransition = undefined
   focusAnimation = undefined
 }
@@ -576,6 +604,7 @@ function onPointerUp(event: PointerEvent): void {
 }
 
 function resize(): void {
+  invalidate()
   if (!host.value || !renderer || !camera || !renderCamera || !controls) return
   const width = host.value.clientWidth
   const height = host.value.clientHeight
@@ -657,12 +686,19 @@ function animate(now: number): void {
   }
   controls?.update()
   updateGlobeView(now)
-  renderer.render(scene, renderCamera)
+  // OrbitControls can update outside this frame. Compare against the last
+  // rendered pose so a stationary globe does not queue identical GPU work.
+  if (needsDraw || drawnPosition.distanceToSquared(camera.position) > 1e-24) {
+    renderer.render(scene, renderCamera)
+    drawnPosition.copy(camera.position)
+    needsDraw = false
+  }
   ready.value = true
   frame = requestAnimationFrame(animate)
 }
 
 function resume(): void {
+  invalidate()
   if (!frame && !document.hidden && inView && !failed.value) frame = requestAnimationFrame(animate)
 }
 
@@ -732,7 +768,7 @@ onMounted(() => {
     renderer.domElement.addEventListener('pointercancel', cancelTap)
     renderer.domElement.addEventListener('webglcontextlost', onContextLost)
     addGlobe()
-    ctxLayer = new CtxSurface(scene, (state, level) => emit('imagery', state, level))
+    ctxLayer = new CtxSurface(scene, (state, level) => emit('imagery', state, level), invalidate)
     rebuildMarkers()
     updateSelection()
     resizeObserver = new ResizeObserver(resize)
@@ -764,7 +800,8 @@ watch(
 )
 watch(
   () => props.showCtx,
-  () => {
+  (enabled) => {
+    if (!enabled) ctxLayer?.cancelWarm()
     lastTileDistance = -1
   },
 )
@@ -843,7 +880,6 @@ function fallbackPosition(point: GlobePoint): Record<string, string> {
     </div>
     <div v-else-if="!ready" class="globe-loading" role="status">正在准备火星球…</div>
     <template v-if="ready && !failed">
-      <span class="center-sight" aria-hidden="true"></span>
       <div class="globe-coordinate">
         <span>中心 {{ centerText }}</span>
         <button
@@ -902,21 +938,6 @@ function fallbackPosition(point: GlobePoint): Record<string, string> {
   color: var(--color-retained-27);
   font-size: 12px;
   pointer-events: none;
-}
-.center-sight {
-  position: absolute;
-  pointer-events: none;
-  z-index: 1;
-  left: 50%;
-  top: 50%;
-  width: 17px;
-  height: 17px;
-  transform: translate(-50%, -50%);
-  background:
-    linear-gradient(white, white) center/100% 1px no-repeat,
-    linear-gradient(white, white) center/1px 100% no-repeat;
-  mask: radial-gradient(circle, transparent 3px, black 3px);
-  filter: drop-shadow(0 1px 1px black);
 }
 .pin-return {
   display: block;
