@@ -42,6 +42,24 @@ describe('chat store streaming history', () => {
     streamChatMessage.mockReset()
   })
 
+  it('accepts the question before the first reply and leaves the next draft alone', async () => {
+    let draft = '我是谁'
+    const accepted = vi.fn(() => {
+      draft = ''
+    })
+    streamChatMessage.mockImplementationOnce(async () => {
+      expect(chat.state.thread.at(-1)?.content).toBe('我是谁')
+      expect(draft).toBe('')
+      draft = '下一条'
+    })
+    const pending = chat.send(draft, undefined, accepted)
+    expect(await chat.send('重复发送', undefined, accepted)).toBe(false)
+    await pending
+    expect(chat.state.error).toBe('回复未完成，请重试')
+    expect(accepted).toHaveBeenCalledOnce()
+    expect(draft).toBe('下一条')
+  })
+
   it('omits a reply that was cut off before the done frame', async () => {
     streamChatMessage.mockImplementationOnce(async (_messages, handlers: Handlers) => {
       handlers.onDelta?.('SP 总数是三')
@@ -134,7 +152,12 @@ describe('chat store selected recognition task', () => {
   it('refuses to send when the device has no credential', async () => {
     recognitionAuthHeaders.mockResolvedValueOnce(null)
 
-    const sent = await chat.send('解释这条记录', taskId)
+    const accepted = vi.fn()
+    const pending = chat.send('解释这条记录', taskId, accepted)
+    expect(chat.state.busy).toBe(true)
+    const sent = await pending
+    expect(accepted).not.toHaveBeenCalled()
+    expect(chat.state.busy).toBe(false)
 
     expect(sent).toBe(false)
     expect(streamChatMessage).not.toHaveBeenCalled()

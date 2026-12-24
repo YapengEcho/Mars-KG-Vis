@@ -20,8 +20,10 @@ const agentReady = ref<boolean | null>(null)
 const scrollEl = ref<HTMLElement>()
 const shellEl = ref<HTMLElement>()
 const inputEl = ref<HTMLInputElement>()
-const { keyboardOpen, updateKeyboardViewport, resetKeyboardViewport } =
-  useChatKeyboardViewport(shellEl, inputEl)
+const { keyboardOpen, updateKeyboardViewport, resetKeyboardViewport } = useChatKeyboardViewport(
+  shellEl,
+  inputEl,
+)
 const thread = computed(() => chat.state.thread)
 const busy = computed(() => chat.state.busy)
 const error = computed(() => chat.state.error)
@@ -59,9 +61,10 @@ async function scrollToEnd() {
 async function send() {
   const text = draft.value.trim()
   if (!text || chat.state.busy) return
-  await scrollToEnd()
-  const delivered = await chat.send(text, selectedTaskId.value || undefined)
-  draft.value = draftAfterSend(draft.value, text, delivered)
+  await chat.send(text, selectedTaskId.value || undefined, () => {
+    draft.value = draftAfterSend(draft.value, text, true)
+    void scrollToEnd()
+  })
   await scrollToEnd()
 }
 function resetThread() {
@@ -71,7 +74,10 @@ function resetThread() {
   scrollToEnd()
 }
 function runAction(action: AgentAction, message?: ChatEntry) {
-  const target = resolveActionRoute(action, message?.taskKind ?? (selectedTaskMode.value || undefined))
+  const target = resolveActionRoute(
+    action,
+    message?.taskKind ?? (selectedTaskMode.value || undefined),
+  )
   if (target) router.push(target)
 }
 function statusText() {
@@ -160,7 +166,6 @@ function statusText() {
         placeholder="问问滑坡目录、统计、类型资料……"
         aria-label="向助手提问"
         enterkeyhint="send"
-        :disabled="busy"
         @focus="updateKeyboardViewport"
         @blur="resetKeyboardViewport"
       />

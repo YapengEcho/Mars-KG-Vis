@@ -83,7 +83,7 @@ export const chat = {
       : null
     reset()
   },
-  async send(text: string, taskId?: string): Promise<boolean> {
+  async send(text: string, taskId?: string, onAccepted?: () => void): Promise<boolean> {
     const question = text.trim()
     if (!question || state.busy) return false
     state.error = ''
@@ -93,16 +93,17 @@ export const chat = {
       return false
     }
     let task: { recognitionTaskId: string; headers: Record<string, string> } | undefined
+    state.busy = true
     if (taskId) {
       const context = await taskContext(taskId)
       if (!context) {
+        state.busy = false
         state.error = '请在本设备的识别记录中打开任务，再让助手解释。'
         return false
       }
       task = context
     }
     state.thread.push({ role: 'user', content: question })
-    state.busy = true
     // The assistant bubble is created lazily on the first streamed chunk and
     // grows as deltas arrive; onDone swaps in the authoritative final payload
     // and clears `pending`. If the stream dies early the bubble stays pending
@@ -117,6 +118,7 @@ export const chat = {
       return state.thread[entryIndex]
     }
     try {
+      onAccepted?.()
       const messages = buildChatHistory(state.thread)
       const handlers: ChatStreamHandlers = {
         onDelta: (chunk) => {
