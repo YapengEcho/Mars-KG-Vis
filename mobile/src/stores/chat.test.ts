@@ -43,12 +43,12 @@ describe('chat store streaming history', () => {
   })
 
   it('accepts the question before the first reply and leaves the next draft alone', async () => {
-    let draft = '我是谁'
+    let draft = '有哪些滑坡'
     const accepted = vi.fn(() => {
       draft = ''
     })
     streamChatMessage.mockImplementationOnce(async () => {
-      expect(chat.state.thread.at(-1)?.content).toBe('我是谁')
+      expect(chat.state.thread.at(-1)?.content).toBe('有哪些滑坡')
       expect(draft).toBe('')
       draft = '下一条'
     })
@@ -58,6 +58,23 @@ describe('chat store streaming history', () => {
     expect(chat.state.error).toBe('回复未完成，请重试')
     expect(accepted).toHaveBeenCalledOnce()
     expect(draft).toBe('下一条')
+  })
+
+  it('distinguishes the user from the assistant and forgets names on reset', async () => {
+    await chat.send('我是谁？')
+    expect(chat.state.thread.at(-1)?.content).toContain('不知道你的名字')
+    await chat.send('那你是谁呢？')
+    expect(chat.state.thread.at(-1)?.content).toContain('我是火星滑坡助手')
+    expect(streamChatMessage).not.toHaveBeenCalled()
+    await chat.send('我叫小崔')
+    await chat.send('我叫什么名字？')
+    expect(chat.state.thread.at(-1)?.content).toContain('小崔')
+    expect(chat.state.busy).toBe(false)
+    chat.reset()
+    await chat.send('你还记得我是谁吗？')
+    expect(chat.state.thread.at(-1)?.content).not.toContain('小崔')
+    await chat.send('你是谁开发的？')
+    expect(streamChatMessage).toHaveBeenCalledTimes(2)
   })
 
   it('omits a reply that was cut off before the done frame', async () => {

@@ -176,6 +176,10 @@ function statusText() {
   </section>
 </template>
 <style scoped>
+:global(html:has(.chat-shell)),
+:global(body:has(.chat-shell)) {
+  overscroll-behavior-y: none;
+}
 :global(.app-shell:has(.chat-shell)) {
   display: flex;
   flex-direction: column;
@@ -250,7 +254,7 @@ function statusText() {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
+  overscroll-behavior-y: none;
   display: flex;
   flex-direction: column;
   gap: 10px;
