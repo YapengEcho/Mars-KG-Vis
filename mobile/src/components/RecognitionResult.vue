@@ -1,12 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { sampleById } from '../lib/samples'
-import {
-  getRecognition,
-  recognitionImage,
-  taskLabel,
-  type RecognitionTask,
-} from '../services/recognition'
+import { getRecognition, taskLabel, type RecognitionTask } from '../services/recognition'
+import { followTask } from '../services/followTask'
 import { slideTypes, typeInfo } from '../types'
 const props = defineProps<{ taskId: string; sampleId?: string }>()
 const sample = computed(() => (props.sampleId ? sampleById(props.sampleId) : undefined))
@@ -45,17 +41,6 @@ function halt() {
   stopTicker()
   controller?.abort()
 }
-function delay(signal: AbortSignal, ms: number) {
-  return new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-    const timer = setTimeout(finish, ms)
-    signal.addEventListener('abort', finish, { once: true })
-  })
-}
 watch(
   () => [props.taskId, retry.value],
   async () => {
@@ -73,26 +58,20 @@ watch(
       elapsed.value += 1
     }, 1000)
     try {
-      // Preview transfer must not delay a completed task or the next status check.
-      void recognitionImage(props.taskId, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
-        .then((blob) => {
-          if (!signal.aborted) image.value = URL.createObjectURL(blob)
-        })
-        .catch(() => {
-          if (!signal.aborted) imageError.value = true
-        })
-      let interval = 250
-      while (!signal.aborted) {
-        const current = await getRecognition(
-          props.taskId,
-          AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        )
-        if (signal.aborted) return
-        task.value = current
-        if (current.status === 'completed' || current.status === 'failed') break
-        await delay(signal, interval)
-        interval = Math.min(1000, interval * 2)
-      }
+      await followTask(
+        props.taskId,
+        signal,
+        getRecognition,
+        (current) => {
+          task.value = current
+        },
+        (url) => {
+          image.value = url
+        },
+        () => {
+          imageError.value = true
+        },
+      )
     } catch (e) {
       if (!signal.aborted) error.value = e instanceof Error ? e.message : '暂时无法读取结果。'
     } finally {

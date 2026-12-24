@@ -4,11 +4,11 @@ import { Maximize2 } from '@lucide/vue'
 import { fitCandidateBox } from '../lib/detection'
 import {
   getDetection,
-  recognitionImage,
   taskLabel,
   type DetectionCandidate,
   type DetectionTask,
 } from '../services/recognition'
+import { followTask } from '../services/followTask'
 import { slideTypes, typeInfo } from '../types'
 const props = defineProps<{ taskId: string }>()
 const task = ref<DetectionTask | null>(null)
@@ -62,17 +62,6 @@ function halt() {
   stopTicker()
   controller?.abort()
 }
-function delay(signal: AbortSignal) {
-  return new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-    const timer = setTimeout(finish, 1000)
-    signal.addEventListener('abort', finish, { once: true })
-  })
-}
 function select(candidateId: string) {
   selectedId.value = selectedId.value === candidateId ? '' : candidateId
 }
@@ -107,28 +96,20 @@ watch(
       elapsed.value += 1
     }, 1000)
     try {
-      while (!signal.aborted) {
-        const current = await getDetection(
-          props.taskId,
-          AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        )
-        if (signal.aborted) return
-        task.value = current
-        if (!image.value && !imageError.value) {
-          try {
-            const blob = await recognitionImage(
-              props.taskId,
-              AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-            )
-            if (signal.aborted) return
-            image.value = URL.createObjectURL(blob)
-          } catch {
-            if (!signal.aborted) imageError.value = true
-          }
-        }
-        if (current.status === 'completed' || current.status === 'failed') break
-        await delay(signal)
-      }
+      await followTask(
+        props.taskId,
+        signal,
+        getDetection,
+        (current) => {
+          task.value = current
+        },
+        (url) => {
+          image.value = url
+        },
+        () => {
+          imageError.value = true
+        },
+      )
     } catch (e) {
       if (!signal.aborted) error.value = e instanceof Error ? e.message : '暂时无法读取结果。'
     } finally {
@@ -152,7 +133,7 @@ onBeforeUnmount(stop)
         v-if="!stopped && (task.status === 'queued' || task.status === 'running')"
         class="muted recognition-wait"
       >
-        已等待 {{ elapsed }} 秒，约每秒查询一次；可以离开此页，在“我的”中继续查看，无需重复提交。
+        已等待 {{ elapsed }} 秒。离开后可在“我的”查看结果。
         <button class="text-button" @click="halt">停止等待</button>
       </p>
       <p v-if="stopped" class="muted" role="status">
@@ -225,7 +206,9 @@ onBeforeUnmount(stop)
           </p>
           <div class="score-list">
             <div v-for="type in slideTypes" :key="type" class="score-row">
-              <span>{{ typeInfo[type].name }} <small>{{ type }}</small></span>
+              <span
+                >{{ typeInfo[type].name }} <small>{{ type }}</small></span
+              >
               <meter
                 :value="selected.classification.probabilities[type]"
                 min="0"
