@@ -1,6 +1,6 @@
 # 火星滑坡检测与分类识别可视化系统
 
-[课程验收报告](docs/week8/leader-report.md) · [部署与复验](docs/week8/deployment.md) · [Android 真机记录](docs/week8/README.md#移动端候选包与真机回归) · [助手问答](docs/week8/assistant-acceptance.md)
+[第18—20周交付与使用手册](docs/final/README.md) · [课程验收报告](docs/week8/leader-report.md) · [部署与复验](docs/week8/deployment.md) · [Android 真机记录](docs/week8/README.md#移动端候选包与真机回归) · [助手问答](docs/week8/assistant-acceptance.md)
 
 火星滑坡探索移动端，支持火星球浏览、目录查询、类型图鉴与点位收藏。
 
