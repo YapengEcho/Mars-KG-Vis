@@ -6,6 +6,7 @@ import {
   ctxPreviewLevels,
   ctxResolutionMeters,
   globeView,
+  dragSpeed,
   nativeZoomDistance,
   tilesInView,
 } from './ctxTiles'
@@ -84,4 +85,14 @@ describe('CTX geographic pyramid', () => {
     }
     expect(globeView(0.01).distance).toBeGreaterThan(2)
   })
+})
+
+it('keeps a small drag near 1:1 on the equator across optical zoom levels', () => {
+  for (const distance of [6.73, 3.55, 0.25, 0.01, nativeZoomDistance(390)]) {
+    const view = globeView(distance)
+    const angle = (2 * Math.PI * dragSpeed(distance) * 10) / 390
+    const projectedPixels =
+      (390 * Math.sin(angle)) / ((view.distance - 2 * Math.cos(angle)) * view.tangent)
+    expect(projectedPixels).toBeCloseTo(10, 1)
+  }
 })

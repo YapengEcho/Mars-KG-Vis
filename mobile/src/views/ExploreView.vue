@@ -250,6 +250,12 @@ function toggleLayers() {
 }
 function toggleCoordinates() {
   coordinateOpen.value = !coordinateOpen.value
+  const view = globe.value?.getView()
+  if (coordinateOpen.value && view) {
+    longitudeInput.value = view.longitude.toFixed(5)
+    latitudeInput.value = view.latitude.toFixed(5)
+    clearCoordinateNote()
+  }
   layersOpen.value = false
 }
 async function shareView() {
@@ -299,6 +305,7 @@ function locateCoordinate() {
     return
   }
   coordinateNote.value = ''
+  coordinateOpen.value = false
   const near = nearestSlide(matches.value, longitude, latitude)
   globe.value?.focusCoordinate(longitude, latitude)
   if (!near || near.distanceKm > coordinateMatchKm) {
@@ -830,6 +837,9 @@ function locateCoordinate() {
     color: var(--text-secondary);
   }
   .globe-stage :deep(.globe-coordinate) {
+    font-size: clamp(10px, 3vw, 12px);
+    line-height: 20px;
+    white-space: nowrap;
     inset: 100% auto auto 0;
     padding: 0;
     background: none;
@@ -850,7 +860,11 @@ function locateCoordinate() {
     font-size: 11px;
     line-height: 1.5;
   }
-  .globe-stage:has(.globe-coordinate) .globe-footer {
+  .globe-stage:has(.pin-return) .globe-footer {
+    margin-top: 61px;
+    padding-right: 0;
+  }
+  .globe-stage:has(.globe-coordinate):not(:has(.pin-return)) .globe-footer {
     margin-top: 23px;
     padding-right: 0;
     min-height: 18px;
@@ -1138,8 +1152,11 @@ function locateCoordinate() {
   .globe-stage > .mars-globe {
     margin-block: auto;
     width: 100%;
-    height: clamp(210px, calc(100dvh - 326px - var(--safe-bottom)), 102vw);
+    height: clamp(190px, calc(100dvh - 349px - var(--safe-bottom)), 102vw);
     max-height: none;
+  }
+  .globe-stage:has(.pin-return) > .mars-globe {
+    height: clamp(180px, calc(100dvh - 387px - var(--safe-bottom)), 102vw);
   }
   .catalog-jump {
     display: grid;

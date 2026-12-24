@@ -24,7 +24,7 @@ export function ctxKey({ level, row, col }: CtxTile): string {
   return `${level}/${row}/${col}`
 }
 
-/** Coarse imagery to request on a cold jump, followed by the actual view level. */
+/** Preview ancestors are fallbacks if a detailed tile is missing. */
 export function ctxPreviewLevels(targetLevel: number): number[] {
   return [...[2, 6, 9].filter((level) => level < targetLevel), targetLevel]
 }
@@ -57,6 +57,13 @@ export function globeView(distance: number) {
     tangent,
     scale,
   }
+}
+
+// OrbitControls rotates by 2π per viewport height. Match the projected
+// ground motion at the center, even after the camera switches to optical zoom.
+export function dragSpeed(distance: number) {
+  const view = globeView(distance)
+  return Math.min(0.6, ((view.distance - GLOBE_RADIUS) * view.tangent) / (Math.PI * GLOBE_RADIUS))
 }
 
 export function nativeZoomDistance(height: number): number {

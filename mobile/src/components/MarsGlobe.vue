@@ -19,6 +19,7 @@ import {
   GLOBE_FOV,
   GLOBE_RADIUS,
   globeView,
+  dragSpeed,
   nativeZoomDistance,
   tilesInView,
 } from '../lib/ctxTiles'
@@ -28,6 +29,7 @@ import {
   isMarsCoordinate,
   lonLatToCartesian,
   normalizeLongitude,
+  type MarsCoordinate,
 } from '../lib/marsCoordinates'
 import { typeInfo, type SlideType } from '../types'
 
@@ -57,6 +59,23 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null)
 const failed = ref(false)
 const ready = ref(false)
+const centerText = ref('')
+const pinned = ref<MarsCoordinate>()
+function positionText(point: MarsCoordinate) {
+  const lon = normalizeLongitude(point.longitude)
+  return (
+    Math.abs(lon).toFixed(4) +
+    '°' +
+    (lon < 0 ? 'W' : 'E') +
+    ' · ' +
+    Math.abs(point.latitude).toFixed(4) +
+    '°' +
+    (point.latitude < 0 ? 'S' : 'N')
+  )
+}
+function returnToPin() {
+  if (pinned.value) flyTo(pinned.value.longitude, pinned.value.latitude)
+}
 const scaleBar = ref<ReturnType<typeof groundScale>>()
 const usablePoints = computed(() => props.points.filter(isMarsCoordinate))
 const selected = computed(() => usablePoints.value.find((point) => point.id === props.selectedId))
@@ -351,7 +370,15 @@ function flyTo(longitude: number, latitude: number): void {
   const direction = new THREE.Vector3(
     ...lonLatToCartesian(longitude, THREE.MathUtils.clamp(latitude, -89.9999, 89.9999)),
   )
-  if (reducedMotion) {
+  const distance = camera.position.length()
+  const tiles = props.showCtx
+    ? tilesInView({ longitude, latitude }, distance, viewWidth, viewHeight)
+    : []
+  const cached = ctxLayer?.hasAll(tiles)
+  if (tiles.length) ctxLayer?.update(true, tiles)
+  lastTileDistance = -1
+  nextTileCheck = 0
+  if (reducedMotion || cached) {
     camera.position.copy(direction.multiplyScalar(camera.position.length()))
     controls?.update()
     focusAnimation = undefined
@@ -372,6 +399,7 @@ function focusPoint(id: string): void {
 
 /** Rotate the globe so the given coordinate faces the camera. */
 function focusCoordinate(longitude: number, latitude: number): void {
+  pinned.value = { longitude, latitude }
   flyTo(longitude, latitude)
 }
 
@@ -421,7 +449,16 @@ function selectScale(scale: GlobeScale): void {
     focusAnimation = undefined
   }
   const to = scaleDistance(scale, viewHeight, overviewPosition.length())
-  if (reducedMotion) camera.position.setLength(to)
+  const destination = getView()
+  const tiles =
+    destination && props.showCtx ? tilesInView(destination, to, viewWidth, viewHeight) : []
+  const cached = ctxLayer?.hasAll(tiles)
+  // Start the destination download on tap, skipping transient levels during the flight.
+  if (tiles.length) ctxLayer?.update(true, tiles)
+  lastTileDistance = -1
+  nextTileCheck = 0
+  zoomTransition = undefined
+  if (reducedMotion || cached) camera.position.setLength(to)
   else zoomTransition = { from: camera.position.length(), to, start: performance.now() }
   controls.update()
 }
@@ -453,6 +490,7 @@ function retryImagery(): void {
   ctxLayer?.retry()
 }
 function resetView(): void {
+  pinned.value = undefined
   if (!camera) return
   zoomTransition = undefined
   focusAnimation = undefined
@@ -485,7 +523,7 @@ function onKeydown(event: KeyboardEvent): void {
     focusAnimation = undefined
     zoomTransition = undefined
     const spherical = new THREE.Spherical().setFromVector3(camera.position)
-    const step = 0.12 * globeView(spherical.radius).scale
+    const step = 0.2 * dragSpeed(spherical.radius)
     if (event.key === 'ArrowLeft') spherical.theta -= step
     else if (event.key === 'ArrowRight') spherical.theta += step
     else if (event.key === 'ArrowUp') spherical.phi -= step
@@ -516,7 +554,7 @@ function onPointerUp(event: PointerEvent): void {
   if (!pointerStart || !renderer || !renderCamera || !markers?.visible) return
   const distance = Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y)
   pointerStart = undefined
-  if (distance > 7) return
+  if (distance > (camera && camera.position.length() <= CTX_START_DISTANCE ? 3 : 7)) return
   const rectangle = renderer.domElement.getBoundingClientRect()
   pointer.set(
     ((event.clientX - rectangle.left) / rectangle.width) * 2 - 1,
@@ -573,15 +611,18 @@ function updateGlobeView(now: number): void {
     renderCamera.fov = view.fov
     renderCamera.updateProjectionMatrix()
   }
-  controls.rotateSpeed = 0.6 * view.scale
+  controls.rotateSpeed = dragSpeed(distance)
+  controls.enableDamping = !reducedMotion && distance > CTX_START_DISTANCE
+  const center = cartesianToLonLat(camera.position.x, camera.position.y, camera.position.z)
+  centerText.value = positionText(center)
   // Keep the selected point legible without covering the landslide beneath it.
   const targetMarkerScale = Math.min(1, (view.scale * (view.distance - radius)) / overviewAltitude)
   if (Math.abs(targetMarkerScale - markerScale) > markerScale * 0.025) {
     placeMarkers(targetMarkerScale)
     updateSelection(false)
   }
-  if (focusAnimation || now < nextTileCheck) return
-  nextTileCheck = now + 130
+  if (focusAnimation || zoomTransition || now < nextTileCheck) return
+  nextTileCheck = now + 45
   viewDirection.copy(camera.position).normalize()
   if (
     Math.abs(distance - lastTileDistance) < distance * 0.00001 &&
@@ -590,7 +631,6 @@ function updateGlobeView(now: number): void {
     return
   lastTileDistance = distance
   lastTileDirection.copy(viewDirection)
-  const center = cartesianToLonLat(viewDirection.x, viewDirection.y, viewDirection.z)
   ctxLayer?.update(
     props.showCtx && distance <= CTX_START_DISTANCE,
     props.showCtx ? tilesInView(center, distance, viewWidth, viewHeight) : [],
@@ -610,7 +650,7 @@ function animate(now: number): void {
   }
   if (zoomTransition) {
     const { from, to, start } = zoomTransition
-    const t = Math.min(1, (now - start) / 650)
+    const t = Math.min(1, (now - start) / 240)
     const eased = t * t * (3 - 2 * t)
     camera.position.setLength(from * (to / from) ** eased)
     if (t === 1) zoomTransition = undefined
@@ -678,7 +718,7 @@ onMounted(() => {
     controls.addEventListener('start', cancelFlight)
     controls.enablePan = false
     controls.enableDamping = true
-    controls.dampingFactor = 0.09
+    controls.dampingFactor = 0.22
     controls.rotateSpeed = 0.6
     controls.zoomSpeed = 0.8
     controls.minDistance = nativeZoomDistance(host.value.clientHeight)
@@ -720,7 +760,7 @@ onMounted(() => {
 watch(() => props.points, rebuildMarkers, { deep: true })
 watch(
   () => props.selectedId,
-  () => updateSelection(),
+  () => updateSelection(false),
 )
 watch(
   () => props.showCtx,
@@ -802,9 +842,21 @@ function fallbackPosition(point: GlobePoint): Record<string, string> {
       <div class="longitude-labels"><span>180°W</span><span>0°</span><span>180°E</span></div>
     </div>
     <div v-else-if="!ready" class="globe-loading" role="status">正在准备火星球…</div>
-    <div v-if="selected" class="globe-coordinate" aria-live="polite">
-      {{ formatMarsCoordinate(selected) }}
-    </div>
+    <template v-if="ready && !failed">
+      <span class="center-sight" aria-hidden="true"></span>
+      <div class="globe-coordinate">
+        <span>中心 {{ centerText }}</span>
+        <button
+          v-if="pinned"
+          class="pin-return"
+          type="button"
+          aria-label="返回固定坐标"
+          @click="returnToPin"
+        >
+          固定 {{ positionText(pinned) }} ↩
+        </button>
+      </div>
+    </template>
     <div
       v-if="ready && !failed && scaleBar"
       class="globe-scale-bar"
@@ -851,11 +903,34 @@ function fallbackPosition(point: GlobePoint): Record<string, string> {
   font-size: 12px;
   pointer-events: none;
 }
+.center-sight {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  left: 50%;
+  top: 50%;
+  width: 17px;
+  height: 17px;
+  transform: translate(-50%, -50%);
+  background:
+    linear-gradient(white, white) center/100% 1px no-repeat,
+    linear-gradient(white, white) center/1px 100% no-repeat;
+  mask: radial-gradient(circle, transparent 3px, black 3px);
+  filter: drop-shadow(0 1px 1px black);
+}
+.pin-return {
+  display: block;
+  min-height: 36px;
+  color: var(--accent-hover);
+  pointer-events: auto;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
 .globe-coordinate {
   position: absolute;
   z-index: 1;
-  bottom: 50px;
-  right: 18px;
+  bottom: 72px;
+  left: 16px;
   pointer-events: none;
   color: var(--color-retained-28);
   font-size: 12px;
