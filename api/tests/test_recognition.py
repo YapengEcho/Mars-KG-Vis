@@ -379,3 +379,20 @@ def test_configuration_requires_distinct_persistent_database(tmp_path,monkeypatc
     with pytest.raises(FileNotFoundError):
         with TestClient(create_app(recognition_database=tmp_path/'tasks.db')):
             pass
+
+def test_short_first_history_page_skips_count(tmp_path, monkeypatch):
+    from api.recognition_store import TaskStore
+    store = TaskStore(tmp_path / 'history.sqlite3')
+    owner = store.authenticate(store.issue_session()['token'])
+    queries = []
+    execute = store.execute
+
+    def tracked(cursor, query, values=()):
+        queries.append(query)
+        return execute(cursor, query, values)
+
+    monkeypatch.setattr(store, 'execute', tracked)
+    assert store.list(owner, 1, 10)['total'] == 0
+    assert len(queries) == 1
+    assert store.list(owner, 2, 10)['total'] == 0
+    assert len(queries) == 3

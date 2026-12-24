@@ -194,3 +194,14 @@ it('evicts old textures while crossing the globe and releases every resident tex
   layer.dispose()
   expect(dispose).toHaveBeenCalledTimes(evicted + resident)
 })
+
+it('keeps the same CTX request alive while zooming over identical tiles', async () => {
+  const fetchTile = vi.fn(async () => image())
+  vi.stubGlobal('fetch', fetchTile)
+  layer.update(true, [tile])
+  for (let i = 0; i < 20; i++) layer.update(true, [{ ...tile }])
+  await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
+  expect(fetchTile).toHaveBeenCalledTimes(1)
+  layer.update(false, [])
+  expect(states.at(-1)).toBe('off')
+})

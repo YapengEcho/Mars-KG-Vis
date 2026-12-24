@@ -498,13 +498,18 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
-  pointerStart = { x: event.clientX, y: event.clientY }
+  // A second finger cancels the pending tap, including when it lifts first.
+  pointerStart = event.isPrimary ? { x: event.clientX, y: event.clientY } : undefined
   focusAnimation = undefined
 }
 
 function cancelFlight(): void {
   zoomTransition = undefined
   focusAnimation = undefined
+}
+
+function cancelTap(): void {
+  pointerStart = undefined
 }
 
 function onPointerUp(event: PointerEvent): void {
@@ -684,6 +689,7 @@ onMounted(() => {
     motionPreference.addEventListener('change', updateMotionPreference)
     renderer.domElement.addEventListener('pointerdown', onPointerDown)
     renderer.domElement.addEventListener('pointerup', onPointerUp)
+    renderer.domElement.addEventListener('pointercancel', cancelTap)
     renderer.domElement.addEventListener('webglcontextlost', onContextLost)
     addGlobe()
     ctxLayer = new CtxSurface(scene, (state, level) => emit('imagery', state, level))
@@ -743,6 +749,7 @@ onBeforeUnmount(() => {
   if (renderer) {
     renderer.domElement.removeEventListener('pointerdown', onPointerDown)
     renderer.domElement.removeEventListener('pointerup', onPointerUp)
+    renderer.domElement.removeEventListener('pointercancel', cancelTap)
     renderer.domElement.removeEventListener('webglcontextlost', onContextLost)
   }
   scene?.traverse((object) => {

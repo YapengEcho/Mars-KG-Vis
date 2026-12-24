@@ -104,6 +104,14 @@ export class CtxSurface {
 
   update(active: boolean, tiles: CtxTile[]) {
     if (this.disposed) return
+    // Stable tile order means the same center priority and coverage during a pinch.
+    if (
+      this.enabled === active &&
+      (!active ||
+        (tiles.length === this.targets.length &&
+          tiles.every((tile, i) => ctxKey(tile) === ctxKey(this.targets[i]!))))
+    )
+      return
     this.enabled = active
     this.targets = active ? tiles : []
     this.eligible.clear()

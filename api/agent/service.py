@@ -183,6 +183,35 @@ def external_chat_context(
     )
 
 
+def _follow_up(messages):
+    """Carry context across adjacent turns. Never infer a task ID or trust assistant text."""
+    start = len(messages) - 1
+    while start >= 2 and messages[start - 1].role == "assistant" and messages[start - 2].role == "user":
+        start -= 2
+    resolved = messages[start].content
+    for index in range(start + 2, len(messages), 2):
+        resolved = _resolve_catalog_question(resolved, messages[index].content)
+    return resolved
+
+
+def _resolve_catalog_question(previous, latest):
+    previous = normalize("NFKC", previous).strip().rstrip("。?!").strip()
+    question = normalize("NFKC", latest).strip().rstrip("。?!").strip()
+    slide = SLIDE_ID_REQUEST.fullmatch(previous)
+    if slide and question in {"它在哪", "它在哪里", "定位它", "定位一下", "在地图上定位", "它的面积呢", "它是什么类型"}:
+        return "定位 " + slide[1]
+    category = TYPE_DIRECTORY_REQUEST.fullmatch(previous)
+    if category:
+        if question in {"有哪些", "有哪些呢", "列几个", "举几个例子"}:
+            return category[1] + "有哪些"
+        if question in {"有多少", "一共多少", "有多少条", "有多少个"}:
+            return category[1] + "有多少条"
+        switch = re.fullmatch(r"(?:那)?(滑移型|滑塌型|流动型|复合型|SL|SP|FL|CL)(?:滑坡)?呢", question, re.I)
+        if switch:
+            return switch[1] + ("有哪些" if category[2] == "有哪些" else "有多少条")
+    return latest
+
+
 def iter_agent_events(
     request,
     catalog,
@@ -198,7 +227,7 @@ def iter_agent_events(
         return
     latest = request.messages[-1]
     if latest.role == "user":
-        reply = _catalog_short_reply(latest.content, catalog, retriever, trace_id)
+        reply = _catalog_short_reply(_follow_up(request.messages), catalog, retriever, trace_id)
         if reply is not None:
             tracer.record(trace_id, {"status": reply.status, "tools": [entry.name for entry in reply.toolCalls]})
             for call in reply.toolCalls:
