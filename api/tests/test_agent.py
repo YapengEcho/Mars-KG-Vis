@@ -548,3 +548,22 @@ def test_catalog_follow_up_chain_resets_after_a_topic_change():
     ]).messages
     assert _follow_up(messages[:5]) == "滑移型有哪些"
     assert _follow_up(messages) == "有哪些"
+
+def test_exact_guide_questions_skip_generation(monkeypatch):
+    monkeypatch.setattr(llm, "is_configured", lambda: False)
+    def ask(q, docs):
+        request = ChatRequest(messages=[{"role": "user", "content": q}])
+        return run_agent(request, make_catalog(), docs, TraceRecorder())
+
+    docs = guidebook_retriever()
+    for question, ids in [
+        ("什么是滑移型滑坡？", ["doc-sl"]),
+        ("sp 是什么", ["doc-sp"]),
+        ("流动型和复合型有什么区别？", ["doc-fl", "doc-cl"]),
+    ]:
+        reply = ask(question, docs)
+        assert reply.status == "ok"
+        assert [item.refId for item in reply.citations] == ids
+        assert "出处：" not in reply.answer
+    assert ask("什么是滑移型滑坡", KeywordRetriever([])).status == "llm_unavailable"
+    assert ask("什么是滑移型滑坡的成因", docs).status == "llm_unavailable"

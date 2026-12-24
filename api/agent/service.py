@@ -51,6 +51,34 @@ FOUR_TYPE_OVERVIEW = {
 
 
 def _classification_reply(question: str, retriever, trace_id: str, version: str) -> ChatResponse | None:
+    # Only answer exact definitions and two-type comparisons from the current guide.
+    # Broader questions (causes, locations, examples) still need the agent.
+    label = r"(滑移型|滑塌型|流动型|复合型|SL|SP|FL|CL)(?:滑坡)?"
+    query = re.sub(r"\s+", "", question)
+    definition = re.fullmatch(r"(?:请问|请)?(?:什么是|介绍一下|介绍下|解释一下)" + label, query, re.I)
+    definition = definition or re.fullmatch(label + r"(?:是什么|是什么意思|有什么特征|有哪些特点)", query, re.I)
+    pair = re.fullmatch(label + r"(?:和|与|跟)" + label + r"(?:有什么区别|有何区别|的区别|怎么区分)", query, re.I)
+    match = definition or pair
+    if match:
+        codes = [TYPE_CODES.get(item, item.upper()) for item in match.groups()]
+        docs = {d.doc_id: d for d in getattr(retriever, "docs", ())}
+        if len(set(codes)) != len(codes):
+            return None
+        paragraphs, citations = [], []
+        for code in codes:
+            doc = docs.get("doc-" + code.lower())
+            if not doc or not doc.text.strip():
+                return None
+            summary = doc.text.split("出处：", 1)[0].strip()
+            if pair:
+                summary = summary.split("\n\n", 1)[0]
+            if not summary:
+                return None
+            paragraphs.append(f"**{prompts.CATALOG_TYPE_NAMES[code]}（{code}）**\n\n{summary}")
+            citations.append(Citation(refType="doc", refId=doc.doc_id, title=doc.source_title, url=doc.source_url))
+        return ChatResponse(status="ok", answer="\n\n".join(paragraphs), citations=citations,
+                            traceId=trace_id, version=version)
+
     compare = (
         re.search(r"(?:四|4)\s*(?:类|分类|种(?:类型|滑坡))", question)
         and re.search(r"(?:六|6)\s*(?:类|分类|种(?:类型|滑坡))", question)

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowUpRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Crosshair,
@@ -36,6 +37,7 @@ const formatCount = new Intl.NumberFormat('zh-CN').format
 const overlapDegrees = 1.5
 /** A coordinate within this distance is treated as "at" the nearest record. */
 const coordinateMatchKm = 500
+const catalogPanel = ref<HTMLElement>()
 const route = useRoute()
 const router = useRouter()
 const query = ref(typeof route.query.q === 'string' ? route.query.q : '')
@@ -362,7 +364,7 @@ function locateCoordinate() {
         @imagery="showImageryState"
         @scale="currentScale = $event"
       />
-      <div class="globe-tools">
+      <div class="globe-tools" role="group" aria-label="火星球工具">
         <button class="icon-button" aria-label="放大火星球" @click="globe?.zoomIn()">
           <Plus :size="20" /></button
         ><button class="icon-button" aria-label="缩小火星球" @click="globe?.zoomOut()">
@@ -463,11 +465,23 @@ function locateCoordinate() {
           >
         </template>
       </div>
+      <button
+        class="catalog-jump"
+        aria-label="向下查看滑坡目录"
+        @click="catalogPanel?.scrollIntoView({ block: 'start' })"
+      >
+        <ChevronDown :size="23" />
+      </button>
     </div>
-    <section class="catalog-panel" aria-labelledby="explore-catalog-title">
+    <section ref="catalogPanel" class="catalog-panel" aria-labelledby="explore-catalog-title">
       <div class="catalog-toolbar">
         <div class="catalog-heading">
           <h2 id="explore-catalog-title">滑坡目录</h2>
+          <RouterLink
+            class="catalog-atlas-link mobile-stats"
+            :to="{ path: '/statistics', query: filters }"
+            >目录统计</RouterLink
+          >
           <RouterLink class="catalog-atlas-link" to="/atlas">
             典型案例 <ArrowUpRight :size="15" aria-hidden="true" />
           </RouterLink>
@@ -745,12 +759,136 @@ function locateCoordinate() {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-@media (max-width: 620px) {
-  .has-ctx :deep(.globe-coordinate) {
-    top: 56px;
-    bottom: auto;
-    left: 0;
-    right: auto;
+@media (max-width: 899px) {
+  .globe-stage {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    min-width: 0;
+    overflow: visible;
+  }
+  .globe-topline,
+  .globe-tools,
+  .globe-footer,
+  .layer-panel,
+  .share-view-fallback,
+  .share-view-notice,
+  .coordinate-panel {
+    position: static;
+    transform: none;
+  }
+  .globe-topline {
+    align-items: center;
+    gap: 8px;
+  }
+  .globe-topline > span {
+    flex: none;
+    background: none;
+    color: var(--text-secondary);
+    padding: 0;
+  }
+  .scale-switch {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+  }
+  .scale-switch button {
+    min-height: 44px;
+    padding: 0;
+    font-size: 14px;
+    position: relative;
+  }
+  .scale-switch button[aria-pressed='true'] {
+    background: none;
+    color: var(--accent);
+  }
+  .scale-switch button[aria-pressed='true']::after {
+    content: '';
+    position: absolute;
+    inset: auto 25% -1px;
+    height: 3px;
+    border-radius: 3px;
+    background: currentColor;
+  }
+  .globe-stage > .mars-globe {
+    height: auto;
+    min-height: 0;
+    aspect-ratio: 1;
+    max-height: clamp(235px, 46svh, 460px);
+    overflow: visible;
+  }
+  /* Keep the scale at its computed pixel width, in the row below the canvas. */
+  .globe-stage :deep(.globe-scale-bar) {
+    inset: 100% 0 auto auto;
+    padding: 0;
+    background: none;
+    color: var(--text-secondary);
+  }
+  .globe-stage :deep(.globe-coordinate) {
+    inset: 100% auto auto 0;
+    padding: 0;
+    background: none;
+    color: var(--text);
+  }
+  .globe-footer,
+  .globe-footer.shows-ctx {
+    order: 1;
+    width: 100%;
+    min-height: 24px;
+    max-width: none;
+    padding: 0 98px 0 0;
+    gap: 3px 9px;
+    align-content: flex-start;
+    align-items: center;
+    background: none;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  .globe-stage:has(.globe-coordinate) .globe-footer {
+    margin-top: 23px;
+    padding-right: 0;
+    min-height: 18px;
+  }
+  .globe-tools {
+    order: 2;
+    flex-direction: row;
+    justify-content: space-evenly;
+    align-self: center;
+    width: min(100%, 460px);
+    margin-top: 8px;
+    padding: 2px 0;
+    border-radius: 14px;
+  }
+  .globe-tools .icon-button {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    border: none;
+  }
+  .globe-tools .icon-button[aria-expanded='true'] {
+    color: var(--accent);
+    background: var(--surface-raised, #30251d);
+  }
+  .layer-panel,
+  .share-view-fallback,
+  .share-view-notice,
+  .coordinate-panel {
+    order: 3;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    margin-top: 8px;
+  }
+  .layer-panel {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-around;
   }
 }
 .explore-actions {
@@ -976,6 +1114,40 @@ function locateCoordinate() {
 @media (min-width: 900px) {
   .catalog-panel {
     margin-block-start: 0;
+  }
+}
+.catalog-jump,
+.catalog-atlas-link.mobile-stats {
+  display: none;
+}
+@media (max-width: 600px) {
+  .explore-view {
+    padding-top: 0;
+  }
+  .explore-heading {
+    display: none;
+  }
+  .catalog-atlas-link.mobile-stats {
+    display: flex;
+    margin-left: auto;
+  }
+  .globe-stage {
+    /* Reserve the app header and fixed navigation, including the gesture inset. */
+    min-height: calc(100dvh - 64px - 72px - var(--safe-bottom));
+  }
+  .globe-stage > .mars-globe {
+    margin-block: auto;
+    width: 100%;
+    height: clamp(210px, calc(100dvh - 326px - var(--safe-bottom)), 102vw);
+    max-height: none;
+  }
+  .catalog-jump {
+    display: grid;
+    place-items: center;
+    order: 4;
+    width: 100%;
+    min-height: 44px;
+    color: var(--muted);
   }
 }
 </style>

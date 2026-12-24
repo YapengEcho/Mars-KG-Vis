@@ -45,14 +45,14 @@ function halt() {
   stopTicker()
   controller?.abort()
 }
-function delay(signal: AbortSignal) {
+function delay(signal: AbortSignal, ms: number) {
   return new Promise<void>((resolve) => {
     const finish = () => {
       clearTimeout(timer)
       signal.removeEventListener('abort', finish)
       resolve()
     }
-    const timer = setTimeout(finish, 1000)
+    const timer = setTimeout(finish, ms)
     signal.addEventListener('abort', finish, { once: true })
   })
 }
@@ -73,6 +73,15 @@ watch(
       elapsed.value += 1
     }, 1000)
     try {
+      // Preview transfer must not delay a completed task or the next status check.
+      void recognitionImage(props.taskId, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+        .then((blob) => {
+          if (!signal.aborted) image.value = URL.createObjectURL(blob)
+        })
+        .catch(() => {
+          if (!signal.aborted) imageError.value = true
+        })
+      let interval = 250
       while (!signal.aborted) {
         const current = await getRecognition(
           props.taskId,
@@ -80,20 +89,9 @@ watch(
         )
         if (signal.aborted) return
         task.value = current
-        if (!image.value && !imageError.value) {
-          try {
-            const blob = await recognitionImage(
-              props.taskId,
-              AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-            )
-            if (signal.aborted) return
-            image.value = URL.createObjectURL(blob)
-          } catch {
-            if (!signal.aborted) imageError.value = true
-          }
-        }
         if (current.status === 'completed' || current.status === 'failed') break
-        await delay(signal)
+        await delay(signal, interval)
+        interval = Math.min(1000, interval * 2)
       }
     } catch (e) {
       if (!signal.aborted) error.value = e instanceof Error ? e.message : '暂时无法读取结果。'
@@ -124,7 +122,7 @@ onBeforeUnmount(stop)
         v-if="!stopped && (task.status === 'queued' || task.status === 'running')"
         class="muted recognition-wait"
       >
-        已等待 {{ elapsed }} 秒，约每秒查询一次；可以离开此页，在“我的”中继续查看，无需重复提交。
+        已等待 {{ elapsed }} 秒。离开后可在“我的”查看结果。
         <button class="text-button" @click="halt">停止等待</button>
       </p>
       <p v-if="stopped" class="muted" role="status">
