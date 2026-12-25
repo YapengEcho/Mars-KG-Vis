@@ -98,6 +98,30 @@ const pageCount = computed(() => Math.max(1, Math.ceil(matches.value.length / pa
 const page = computed(() => Math.min(requestedPage.value, pageCount.value - 1))
 const pageStart = computed(() => page.value * pageSize)
 const visible = computed(() => matches.value.slice(pageStart.value, pageStart.value + pageSize))
+const pageInput = ref('1')
+const pageError = ref('')
+const exactMatch = computed(() => findSlide(matches.value, query.value))
+function syncPage() {
+  pageInput.value = String(page.value + 1)
+  pageError.value = ''
+}
+watch([page, pageCount, query, type, cell], syncPage)
+function jumpToPage() {
+  const value = pageInput.value.trim()
+  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > pageCount.value) {
+    pageError.value = `请输入 1 到 ${pageCount.value} 之间的整数页码`
+    return
+  }
+  requestedPage.value = Number(value) - 1
+  syncPage()
+}
+async function browseAroundMatch() {
+  const slide = exactMatch.value
+  if (!slide) return
+  query.value = ''
+  await nextTick()
+  applyFocus(slide)
+}
 const basemapNote = computed(
   () =>
     ({
@@ -501,6 +525,7 @@ function locateCoordinate() {
             aria-label="搜索滑坡编号、名称或说明"
             placeholder="搜索滑坡编号或名称"
             inputmode="search"
+            @keydown.enter.prevent="!$event.isComposing && browseAroundMatch()"
             @keydown.esc="query = ''"
           />
           <button
@@ -513,6 +538,9 @@ function locateCoordinate() {
             <X :size="15" />
           </button>
         </div>
+        <button v-if="exactMatch" type="button" class="browse-around" @click="browseAroundMatch">
+          查看{{ exactMatch.name }}所在页及相邻编号 <ChevronRight :size="16" />
+        </button>
         <div class="catalog-filters" role="group" aria-label="类型筛选">
           <button type="button" :aria-pressed="!type" @click="toggleType('')">全部</button>
           <button
@@ -592,31 +620,50 @@ function locateCoordinate() {
       </div>
       <div v-if="visible.length" class="catalog-pagination">
         <span role="status">
-          {{ formatCount(pageStart + 1) }}–{{ formatCount(pageStart + visible.length) }} /
-          {{ formatCount(matches.length) }} 条
+          {{ formatCount(pageStart + 1)
+          }}<template v-if="visible.length > 1"
+            >–{{ formatCount(pageStart + visible.length) }}</template
+          >
+          / {{ formatCount(matches.length) }} 条
         </span>
-        <button
-          v-if="pageCount > 1"
-          class="icon-button"
-          type="button"
-          aria-label="上一页"
-          aria-controls="explore-catalog-list"
-          :disabled="page === 0"
-          @click="turnPage(-1)"
-        >
-          <ChevronLeft :size="18" />
-        </button>
-        <button
-          v-if="pageCount > 1"
-          class="icon-button"
-          type="button"
-          aria-label="下一页"
-          aria-controls="explore-catalog-list"
-          :disabled="page + 1 === pageCount"
-          @click="turnPage(1)"
-        >
-          <ChevronRight :size="18" />
-        </button>
+        <div v-if="pageCount > 1" class="page-controls">
+          <button
+            class="icon-button"
+            type="button"
+            aria-label="上一页"
+            aria-controls="explore-catalog-list"
+            :disabled="page === 0"
+            @click="turnPage(-1)"
+          >
+            <ChevronLeft :size="18" />
+          </button>
+          <form class="page-jump" @submit.prevent="jumpToPage">
+            <input
+              v-model="pageInput"
+              aria-label="跳转页码"
+              :aria-invalid="!!pageError"
+              inputmode="numeric"
+              enterkeyhint="go"
+              autocomplete="off"
+              @focus="($event.target as HTMLInputElement).select()"
+              @input="pageError = ''"
+              @keydown.esc="syncPage"
+            />
+            <span>/ {{ pageCount }} 页</span>
+            <button type="submit" aria-controls="explore-catalog-list">跳转</button>
+          </form>
+          <button
+            class="icon-button"
+            type="button"
+            aria-label="下一页"
+            aria-controls="explore-catalog-list"
+            :disabled="page + 1 === pageCount"
+            @click="turnPage(1)"
+          >
+            <ChevronRight :size="18" />
+          </button>
+        </div>
+        <p v-if="pageError" role="alert" class="page-error">{{ pageError }}</p>
       </div>
     </section>
   </section>
@@ -1110,13 +1157,58 @@ function locateCoordinate() {
   min-height: 44px;
   color: var(--accent-hover);
 }
+.page-controls {
+  display: flex;
+  align-items: center;
+}
+.browse-around,
+.page-jump {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.browse-around,
+.page-jump button {
+  justify-content: center;
+  min-height: 44px;
+  color: var(--accent-hover);
+  padding: 0 6px;
+}
+.page-jump input {
+  width: 54px;
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px;
+  text-align: center;
+}
+.page-jump input:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.page-jump span {
+  color: var(--muted);
+}
+.page-error {
+  width: 100%;
+  color: var(--accent-hover);
+  font-size: 13px;
+  text-align: center;
+}
 .catalog-pagination {
-  gap: var(--space-2xs);
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
   min-height: 56px;
-  padding-inline: var(--space-md) var(--space-xs);
+  padding: 6px;
 }
 .catalog-pagination > span {
-  margin-inline-end: auto;
+  flex: 1 0 max-content;
+  white-space: nowrap;
+  text-align: center;
   color: var(--muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -1166,6 +1258,11 @@ function locateCoordinate() {
     width: 100%;
     min-height: 44px;
     color: var(--muted);
+  }
+}
+@media (max-width: 360px) {
+  .catalog-filters .filter-dot {
+    display: none;
   }
 }
 </style>
