@@ -15,12 +15,14 @@ import {
   Search,
   X,
 } from '@lucide/vue'
+import { Capacitor } from '@capacitor/core'
 import { useRoute, useRouter } from 'vue-router'
 import MarsGlobe from '../components/MarsGlobe.vue'
 import type { CtxState } from '../lib/ctxSurface'
 import { ctxResolutionMeters } from '../lib/ctxTiles'
 import {
   formatGlobeSnapshot,
+  globeShareUrl,
   globeScales,
   parseGlobeSnapshot,
   type GlobeScale,
@@ -296,7 +298,7 @@ async function shareView() {
       points: showPoints.value ? undefined : 'off',
     },
   })
-  const link = new URL(target.href, window.location.href).href
+  const link = globeShareUrl(target.href, window.location.href, Capacitor.isNativePlatform())
   try {
     await navigator.clipboard.writeText(link)
     shareFallback.value = ''

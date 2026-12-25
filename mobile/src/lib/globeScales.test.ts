@@ -3,12 +3,37 @@ import {
   catalogCellDistance,
   formatGlobeSnapshot,
   globeScales,
+  globeShareUrl,
   groundScale,
   parseGlobeSnapshot,
   scaleAt,
   scaleDistance,
 } from './globeScales'
 import { nativeZoomDistance } from './ctxTiles'
+
+describe('globe share links', () => {
+  const hash = '#/?view=0.00000,5.54120,6.7314560&focus=ls_2369'
+  it('shares the Android view on the public site', () => {
+    const link = globeShareUrl(hash, 'https://localhost/', true)
+    expect(link).toBe('https://alanspace.cn/mars/' + hash)
+    const query = new URLSearchParams(new URL(link).hash.slice(3))
+    expect(query.get('focus')).toBe('ls_2369')
+    expect(parseGlobeSnapshot(query.get('view'))).toEqual({
+      longitude: 0,
+      latitude: 5.5412,
+      distance: 6.731456,
+    })
+  })
+  it('preserves layers and filters without leaking the local origin', () => {
+    const route = hash + '&points=off&ctx=off&q=%E7%81%AB'
+    expect(globeShareUrl(route, 'http://127.0.0.1:5174/', false)).toBe(
+      'https://alanspace.cn/mars/' + route,
+    )
+    expect(globeShareUrl(route, 'https://example.org/maps/', false)).toBe(
+      'https://example.org/maps/' + route,
+    )
+  })
+})
 
 describe('globe scale shortcuts', () => {
   it.each([300, 480, 900])('keeps every stop reachable at viewport height %s', (height) => {
