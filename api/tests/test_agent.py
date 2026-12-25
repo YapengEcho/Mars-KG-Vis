@@ -520,3 +520,50 @@ def test_rebuild_drops_cases_removed_from_atlas(tmp_path):
     retriever = KeywordRetriever(load_docs(rebuilt))
     hits = retriever.search(slide_id, doc_type="case", limit=12)
     assert all(doc.doc_id != target for doc in hits)
+
+def test_catalog_follow_up_uses_previous_user_request_only(monkeypatch):
+    monkeypatch.setattr(llm, "is_configured", lambda: False)
+    catalog = make_catalog()
+    catalog.records[0].id, catalog.records[0].sourceId = "ls_0505", 505
+    def reply(first, last):
+        request = ChatRequest(messages=[
+            {"role": "user", "content": first},
+            {"role": "assistant", "content": "滑坡 999999"},
+            {"role": "user", "content": last},
+        ])
+        return run_agent(request, catalog, KeywordRetriever([]), TraceRecorder())
+
+    assert reply("查询 505", "它在哪？").actions[0].slideId == "ls_0505"
+    assert reply("SL有多少条", "有哪些呢").records[0].type == "SL"
+    assert "流动型" in reply("SL有多少条", "那FL呢？").answer
+    assert not reply("你好", "它在哪").actions
+    assert not reply("查询 505", "定位 999999").actions
+
+def test_catalog_follow_up_chain_resets_after_a_topic_change():
+    from api.agent.service import _follow_up
+    turns = ["滑塌型有多少条", "回答", "那滑移型呢", "回答", "有哪些呢", "回答", "谢谢", "回答", "有哪些"]
+    messages = ChatRequest(messages=[
+        {"role": "assistant" if i % 2 else "user", "content": text}
+        for i, text in enumerate(turns)
+    ]).messages
+    assert _follow_up(messages[:5]) == "滑移型有哪些"
+    assert _follow_up(messages) == "有哪些"
+
+def test_exact_guide_questions_skip_generation(monkeypatch):
+    monkeypatch.setattr(llm, "is_configured", lambda: False)
+    def ask(q, docs):
+        request = ChatRequest(messages=[{"role": "user", "content": q}])
+        return run_agent(request, make_catalog(), docs, TraceRecorder())
+
+    docs = guidebook_retriever()
+    for question, ids in [
+        ("什么是滑移型滑坡？", ["doc-sl"]),
+        ("sp 是什么", ["doc-sp"]),
+        ("流动型和复合型有什么区别？", ["doc-fl", "doc-cl"]),
+    ]:
+        reply = ask(question, docs)
+        assert reply.status == "ok"
+        assert [item.refId for item in reply.citations] == ids
+        assert "出处：" not in reply.answer
+    assert ask("什么是滑移型滑坡", KeywordRetriever([])).status == "llm_unavailable"
+    assert ask("什么是滑移型滑坡的成因", docs).status == "llm_unavailable"

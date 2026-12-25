@@ -62,3 +62,31 @@ def test_catalog_correction_and_filter_use_different_keys(monkeypatch):
     assert first.render('latitude', 'FL', lambda: b'other type') == b'other type'
     assert second.render('latitude', 'SP', lambda: b'corrected') == b'corrected'
     assert len(redis.entries) == 3
+
+def test_concurrent_chart_misses_share_one_render(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, local
+    first_read = Barrier(8, timeout=8)
+    state = local()
+    redis = RedisStub()
+    read = redis.get
+
+    def get(key):
+        result = read(key)
+        if not getattr(state, 'checked', False):
+            state.checked = True
+            first_read.wait()
+        return result
+
+    monkeypatch.setattr(redis, 'get', get)
+    monkeypatch.setattr('api.chart_cache.Redis.from_url', lambda *a, **kw: redis)
+    cache = ChartCache('redis://localhost', load_public_catalog())
+    draws = []
+
+    def draw():
+        draws.append(1)
+        return b'png'
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert list(pool.map(lambda _: cache.render('latitude', 'SL', draw), range(8))) == [b'png'] * 8
+    assert len(draws) == 1

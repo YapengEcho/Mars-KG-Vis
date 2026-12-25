@@ -65,7 +65,7 @@ def _classification_answer(summary: TaskSummary) -> str:
         prefix = '该裁片已通过滑坡筛查。' if summary.screening else '这是一条仅做四分类的历史记录。'
         return (f'{prefix}候选类型：{_type_label(summary.result.prediction)}。'
                 f'四类分数：{_score_text(summary.result.probabilities)}。'
-                f'模型版本：{summary.modelVersion}。结果待复核。')
+                f'模型版本：{summary.modelVersion}。结果待复核。分数表示这张裁片的类型倾向，不能当作模型整体准确率。')
     if summary.status == 'completed' and summary.screening:
         return SCREENING_MESSAGES.get(summary.screening.decision, '这条记录没有类型结果。')
     if summary.status in PENDING_MESSAGES:
@@ -93,6 +93,7 @@ def _detection_answer(summary: DetectTaskSummary) -> str:
             f'四类分数 {_score_text(candidate.classification.probabilities)}，'
             f'检测分 {candidate.detectionScore:.2f}，待复核。'
         )
+    lines.append('检测分表示该区域像滑坡的程度，四类分数用于比较候选类型。请在原图核对位置。')
     if result.truncated:
         lines.append('候选数超过本次上限，这里只列出返回的部分。')
     lines.append(f'检测模型版本：{summary.modelVersion}；框坐标以输入图像素为单位，可在原记录中查看。')

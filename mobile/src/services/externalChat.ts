@@ -67,7 +67,7 @@ type ProviderReply = {
 }
 
 const systemPrompt =
-  '你是火星滑坡助手。用中文回答。涉及本项目的分类、数量、坐标或影像时，以公开图鉴摘录和对话中查到的项目记录为准，资料不足时说明无法确认。'
+  '你是火星滑坡助手。用户说的“我”指用户，“你”指助手。回答时用“我”自称，用“你”称呼用户，不猜测用户身份。用中文回答。涉及本项目的分类、数量、坐标或影像时，以公开图鉴摘录和对话中查到的项目记录为准，资料不足时说明无法确认。'
 
 function modelPrompt(context: ExternalChatContext | null) {
   const excerpts = context?.excerpts.map((item) => `${item.title}\n${item.text}`).join('\n\n')

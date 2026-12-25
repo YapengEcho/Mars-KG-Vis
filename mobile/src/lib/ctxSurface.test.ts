@@ -101,7 +101,7 @@ it('caps simultaneous requests and discards late responses on reset', async () =
   expect(states.at(-1)).toBe('off')
 })
 
-it('shares cold previews and refines the same footprint, retaining children when zooming back', async () => {
+it('loads native tiles together, sharing a fallback only when needed', async () => {
   const pending = new Map<string, (response: Response) => void>()
   vi.stubGlobal(
     'fetch',
@@ -119,20 +119,17 @@ it('shares cold previews and refines the same footprint, retaining children when
     pending.delete(key)
     await new Promise((done) => setTimeout(done, 0))
   }
-  for (const key of ['2/2/2', '6/33/34', '9/269/278']) {
-    expect([...pending.keys()]).toEqual([key])
-    await complete(key)
-    expect(visibleLevels.at(-1)).toBe(Number(key.split('/')[0]))
-  }
   expect([...pending.keys()]).toEqual(['12/2159/2230', '12/2159/2231'])
   await complete('12/2159/2230')
   expect(states.at(-1)).toBe('loading')
   expect(visibleLevels.at(-1)).toBe(12)
   await complete('12/2159/2231', new Response('', { status: 404 }))
+  expect([...pending.keys()]).toEqual(['9/269/278'])
+  await complete('9/269/278')
   expect(states.at(-1)).toBe('partial')
   const visibleOrders = () =>
     scene.children[0]!.children.filter((m) => m.visible).map((m) => m.renderOrder)
-  expect(visibleOrders()).toEqual([10, 13])
+  expect(visibleOrders().sort((a, b) => a - b)).toEqual([10, 13])
   layer.retry()
   await complete('12/2159/2231')
   expect(states.at(-1)).toBe('ready')
@@ -173,7 +170,8 @@ it('stops a deep request chain at the first transport failure and retries on dem
   expect(fetchTile).toHaveBeenCalledTimes(1)
   layer.retry()
   await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
-  expect(fetchTile).toHaveBeenCalledTimes(5)
+  expect(fetchTile).toHaveBeenCalledTimes(2)
+  expect(layer.hasAll([{ level: 12, row: 2050, col: 3100 }])).toBe(true)
 })
 
 it('evicts old textures while crossing the globe and releases every resident texture on unmount', async () => {
@@ -193,4 +191,83 @@ it('evicts old textures while crossing the globe and releases every resident tex
   const resident = scene.children[0]!.children.length
   layer.dispose()
   expect(dispose).toHaveBeenCalledTimes(evicted + resident)
+})
+
+it('keeps the same CTX request alive while zooming over identical tiles', async () => {
+  const fetchTile = vi.fn(async () => image())
+  vi.stubGlobal('fetch', fetchTile)
+  layer.update(true, [tile])
+  for (let i = 0; i < 20; i++) layer.update(true, [{ ...tile }])
+  await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
+  expect(fetchTile).toHaveBeenCalledTimes(1)
+  layer.update(false, [])
+  expect(states.at(-1)).toBe('off')
+})
+
+it('reuses only cacheable imagery on a fresh scene and expires it', async () => {
+  vi.stubGlobal(
+    'Image',
+    class {
+      naturalWidth = 512
+      naturalHeight = 512
+      async decode() {}
+    },
+  )
+  const now = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  const fetchTile = vi.fn(async () => {
+    const response = image()
+    response.headers.set('Cache-Control', 'max-age=60')
+    return response
+  })
+  vi.stubGlobal('fetch', fetchTile)
+  const targets = [{ level: 12, row: 1024, col: 314 }]
+  layer.update(true, targets)
+  await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
+  layer.dispose()
+  layer = new CtxSurface(new THREE.Scene(), (state) => states.push(state))
+  expect(layer.hasAll(targets)).toBe(true)
+  layer.update(true, targets)
+  expect(fetchTile).toHaveBeenCalledTimes(1)
+  layer.dispose()
+  now.mockReturnValue(71000)
+  layer = new CtxSurface(new THREE.Scene(), (state) => states.push(state))
+  expect(layer.hasAll(targets)).toBe(false)
+})
+
+it('warms only four tiles without painting them and hands a pending request to the live view', async () => {
+  const pending: Array<{ signal: AbortSignal; finish: (response: Response) => void }> = []
+  vi.stubGlobal(
+    'fetch',
+    (_: string, init: RequestInit) =>
+      new Promise<Response>((finish) => {
+        pending.push({ signal: init.signal!, finish })
+      }),
+  )
+  const targets = Array.from({ length: 8 }, (_, col) => ({ level: 12, row: 1600, col }))
+  layer.warm(targets)
+  layer.warm(targets)
+  expect(pending).toHaveLength(4)
+  pending[0]!.finish(image())
+  await vi.waitFor(() => expect(layer.hasAll(targets.slice(0, 1))).toBe(true))
+  expect(scene.children[0]!.children.some((m) => m.visible)).toBe(false)
+  expect(states).toEqual([])
+  layer.update(true, targets.slice(0, 2))
+  expect(pending[1]!.signal.aborted).toBe(false)
+  expect(pending[2]!.signal.aborted).toBe(true)
+  pending.slice(1).forEach((p) => p.finish(image()))
+  await vi.waitFor(() => expect(states.at(-1)).toBe('ready'))
+  expect(pending).toHaveLength(4)
+})
+
+it('skips speculative loading when saving data, paused or on slow connections', () => {
+  const fetchTile = vi.fn(async () => image())
+  vi.stubGlobal('fetch', fetchTile)
+  for (const connection of [{ saveData: true }, { effectiveType: '2g' }]) {
+    vi.stubGlobal('navigator', { onLine: true, connection })
+    layer.warm([tile])
+  }
+  vi.stubGlobal('navigator', { onLine: true })
+  layer.setPaused(true)
+  layer.warm([tile])
+  expect(fetchTile).not.toHaveBeenCalled()
 })

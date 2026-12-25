@@ -51,6 +51,34 @@ FOUR_TYPE_OVERVIEW = {
 
 
 def _classification_reply(question: str, retriever, trace_id: str, version: str) -> ChatResponse | None:
+    # Only answer exact definitions and two-type comparisons from the current guide.
+    # Broader questions (causes, locations, examples) still need the agent.
+    label = r"(滑移型|滑塌型|流动型|复合型|SL|SP|FL|CL)(?:滑坡)?"
+    query = re.sub(r"\s+", "", question)
+    definition = re.fullmatch(r"(?:请问|请)?(?:什么是|介绍一下|介绍下|解释一下)" + label, query, re.I)
+    definition = definition or re.fullmatch(label + r"(?:是什么|是什么意思|有什么特征|有哪些特点)", query, re.I)
+    pair = re.fullmatch(label + r"(?:和|与|跟)" + label + r"(?:有什么区别|有何区别|的区别|怎么区分)", query, re.I)
+    match = definition or pair
+    if match:
+        codes = [TYPE_CODES.get(item, item.upper()) for item in match.groups()]
+        docs = {d.doc_id: d for d in getattr(retriever, "docs", ())}
+        if len(set(codes)) != len(codes):
+            return None
+        paragraphs, citations = [], []
+        for code in codes:
+            doc = docs.get("doc-" + code.lower())
+            if not doc or not doc.text.strip():
+                return None
+            summary = doc.text.split("出处：", 1)[0].strip()
+            if pair:
+                summary = summary.split("\n\n", 1)[0]
+            if not summary:
+                return None
+            paragraphs.append(f"**{prompts.CATALOG_TYPE_NAMES[code]}（{code}）**\n\n{summary}")
+            citations.append(Citation(refType="doc", refId=doc.doc_id, title=doc.source_title, url=doc.source_url))
+        return ChatResponse(status="ok", answer="\n\n".join(paragraphs), citations=citations,
+                            traceId=trace_id, version=version)
+
     compare = (
         re.search(r"(?:四|4)\s*(?:类|分类|种(?:类型|滑坡))", question)
         and re.search(r"(?:六|6)\s*(?:类|分类|种(?:类型|滑坡))", question)
@@ -183,6 +211,35 @@ def external_chat_context(
     )
 
 
+def _follow_up(messages):
+    """Carry context across adjacent turns. Never infer a task ID or trust assistant text."""
+    start = len(messages) - 1
+    while start >= 2 and messages[start - 1].role == "assistant" and messages[start - 2].role == "user":
+        start -= 2
+    resolved = messages[start].content
+    for index in range(start + 2, len(messages), 2):
+        resolved = _resolve_catalog_question(resolved, messages[index].content)
+    return resolved
+
+
+def _resolve_catalog_question(previous, latest):
+    previous = normalize("NFKC", previous).strip().rstrip("。?!").strip()
+    question = normalize("NFKC", latest).strip().rstrip("。?!").strip()
+    slide = SLIDE_ID_REQUEST.fullmatch(previous)
+    if slide and question in {"它在哪", "它在哪里", "定位它", "定位一下", "在地图上定位", "它的面积呢", "它是什么类型"}:
+        return "定位 " + slide[1]
+    category = TYPE_DIRECTORY_REQUEST.fullmatch(previous)
+    if category:
+        if question in {"有哪些", "有哪些呢", "列几个", "举几个例子"}:
+            return category[1] + "有哪些"
+        if question in {"有多少", "一共多少", "有多少条", "有多少个"}:
+            return category[1] + "有多少条"
+        switch = re.fullmatch(r"(?:那)?(滑移型|滑塌型|流动型|复合型|SL|SP|FL|CL)(?:滑坡)?呢", question, re.I)
+        if switch:
+            return switch[1] + ("有哪些" if category[2] == "有哪些" else "有多少条")
+    return latest
+
+
 def iter_agent_events(
     request,
     catalog,
@@ -198,7 +255,7 @@ def iter_agent_events(
         return
     latest = request.messages[-1]
     if latest.role == "user":
-        reply = _catalog_short_reply(latest.content, catalog, retriever, trace_id)
+        reply = _catalog_short_reply(_follow_up(request.messages), catalog, retriever, trace_id)
         if reply is not None:
             tracer.record(trace_id, {"status": reply.status, "tools": [entry.name for entry in reply.toolCalls]})
             for call in reply.toolCalls:

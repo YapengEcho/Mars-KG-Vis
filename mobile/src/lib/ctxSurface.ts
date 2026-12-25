@@ -13,6 +13,30 @@ import {
 export type CtxState = 'off' | 'loading' | 'ready' | 'partial' | 'unavailable' | 'outside'
 const MAX_REQUESTS = 4
 const MAX_CACHED = 32
+// Keep at most 12 decoded 512px images across route changes (~12 MiB).
+// GPU textures still belong to one scene and are disposed on unmount.
+const recent = new Map<string, { image: HTMLImageElement; until: number }>()
+function recentImage(key: string) {
+  const entry = recent.get(key)
+  if (entry && entry.until > Date.now()) return entry.image
+  recent.delete(key)
+}
+function remember(key: string, response: Response, image: HTMLImageElement) {
+  const policy = response.headers.get('cache-control') ?? ''
+  const seconds = Number(policy.match(/(?:^|,)\s*max-age=(\d+)/i)?.[1] ?? 0)
+  if (
+    !seconds ||
+    /no-cache|no-store|private/i.test(policy) ||
+    image.naturalWidth !== 512 ||
+    image.naturalHeight !== 512
+  )
+    return
+  const remaining = seconds - Number(response.headers.get('age') ?? 0)
+  if (!(remaining > 0)) return
+  recent.delete(key)
+  recent.set(key, { image, until: Date.now() + Math.min(300, remaining) * 1000 })
+  if (recent.size > 12) recent.delete(recent.keys().next().value!)
+}
 const deg = THREE.MathUtils.degToRad
 type TileMesh = THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>
 
@@ -67,6 +91,7 @@ export class CtxSurface {
   private errors = new Map<string, 'tile' | 'network'>()
   private targets: CtxTile[] = []
   private eligible = new Set<string>()
+  private warming = new Set<string>()
   private enabled = false
   private disposed = false
   private paused = false
@@ -75,7 +100,11 @@ export class CtxSurface {
   private centerLevel: number | null = null
   private report: (state: CtxState, centerLevel: number | null) => void
 
-  constructor(scene: THREE.Scene, report: (state: CtxState, centerLevel: number | null) => void) {
+  constructor(
+    scene: THREE.Scene,
+    report: (state: CtxState, centerLevel: number | null) => void,
+    private readonly invalidate?: () => void,
+  ) {
     this.report = report
     scene.add(this.group)
     window.addEventListener('offline', this.onConnectionChange)
@@ -102,10 +131,61 @@ export class CtxSurface {
     }
   }
 
+  // Only an explicit location or scale gesture can warm a global view.
+  // Use the same request slots as normal display, without changing imagery status.
+  warm(tiles: CtxTile[]) {
+    const connection = (
+      navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }
+    ).connection
+    if (
+      this.disposed ||
+      this.enabled ||
+      this.offline ||
+      this.paused ||
+      connection?.saveData ||
+      ['slow-2g', '2g'].includes(connection?.effectiveType ?? '')
+    )
+      return
+    const targets = tiles.slice(0, MAX_REQUESTS)
+    const keys = new Set(targets.map(ctxKey))
+    for (const key of this.warming) if (!keys.has(key)) this.requests.get(key)?.abort()
+    this.warming = keys
+    for (const tile of targets) {
+      const key = ctxKey(tile)
+      if (this.requests.size >= MAX_REQUESTS) break
+      if (!this.requests.has(key) && !this.cache.has(key) && !recentImage(key))
+        void this.load(key, tile)
+    }
+  }
+
+  cancelWarm() {
+    for (const key of this.warming) this.requests.get(key)?.abort()
+    this.warming.clear()
+  }
+
   update(active: boolean, tiles: CtxTile[]) {
     if (this.disposed) return
+    // Stable tile order means the same center priority and coverage during a pinch.
+    if (
+      this.enabled === active &&
+      (!active ||
+        (tiles.length === this.targets.length &&
+          tiles.every((tile, i) => ctxKey(tile) === ctxKey(this.targets[i]!))))
+    )
+      return
+    this.warming.clear()
     this.enabled = active
     this.targets = active ? tiles : []
+    for (const tile of this.targets) {
+      const key = ctxKey(tile)
+      if (this.cache.has(key) || this.requests.has(key)) continue
+      const image = recentImage(key)
+      if (image) {
+        const mesh = tileMesh(tile, image)
+        this.group.add(mesh)
+        this.cache.set(key, { tile, mesh })
+      }
+    }
     this.eligible.clear()
     for (const tile of this.targets) {
       for (const level of ctxPreviewLevels(tile.level)) {
@@ -115,6 +195,13 @@ export class CtxSurface {
     for (const [key, request] of this.requests) if (!this.eligible.has(key)) request.abort()
     for (const key of this.errors.keys()) if (!this.eligible.has(key)) this.errors.delete(key)
     this.refresh()
+  }
+
+  hasAll(tiles: CtxTile[]) {
+    return (
+      tiles.length > 0 &&
+      tiles.every((tile) => this.cache.has(ctxKey(tile)) || recentImage(ctxKey(tile)))
+    )
   }
 
   retry() {
@@ -145,9 +232,9 @@ export class CtxSurface {
         continue
       }
       incomplete.add(ctxKey(tile))
-      // On a cold jump, resolve one preview per footprint before requesting its
-      // next resolution. Adjacent detail tiles usually share that first image.
-      for (const level of ctxPreviewLevels(tile.level)) {
+      // Request the exact footprint first. Retain already decoded parents while
+      // it loads, and fall back to the closest parent only for a missing tile.
+      for (const level of ctxPreviewLevels(tile.level).reverse()) {
         if (level <= bestLevel) continue
         const candidate = ctxAncestor(tile, level)
         const key = ctxKey(candidate)
@@ -191,6 +278,8 @@ export class CtxSurface {
         disposeMesh(mesh)
       }
     }
+    // A non-central tile can arrive without changing the loading indicator.
+    this.invalidate?.()
     let next: CtxState
     if (!this.enabled) next = 'off'
     else if (!this.targets.length) next = 'outside'
@@ -234,8 +323,13 @@ export class CtxSurface {
       const image = new Image()
       image.src = objectUrl
       await image.decode()
-      if (!controller.signal.aborted && !this.disposed && this.eligible.has(key)) {
+      if (
+        !controller.signal.aborted &&
+        !this.disposed &&
+        (this.eligible.has(key) || this.warming.has(key))
+      ) {
         const mesh = tileMesh(tile, image)
+        remember(key, response, image)
         this.group.add(mesh)
         this.cache.set(key, { tile, mesh })
       }
@@ -246,6 +340,7 @@ export class CtxSurface {
       if (objectUrl) URL.revokeObjectURL(objectUrl)
       window.clearTimeout(timer)
       this.requests.delete(key)
+      this.warming.delete(key)
       this.refresh()
     }
   }

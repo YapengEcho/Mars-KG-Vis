@@ -1,12 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { sampleById } from '../lib/samples'
-import {
-  getRecognition,
-  recognitionImage,
-  taskLabel,
-  type RecognitionTask,
-} from '../services/recognition'
+import { getRecognition, taskLabel, type RecognitionTask } from '../services/recognition'
+import { followTask } from '../services/followTask'
 import { slideTypes, typeInfo } from '../types'
 const props = defineProps<{ taskId: string; sampleId?: string }>()
 const sample = computed(() => (props.sampleId ? sampleById(props.sampleId) : undefined))
@@ -45,17 +41,6 @@ function halt() {
   stopTicker()
   controller?.abort()
 }
-function delay(signal: AbortSignal) {
-  return new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-    const timer = setTimeout(finish, 1000)
-    signal.addEventListener('abort', finish, { once: true })
-  })
-}
 watch(
   () => [props.taskId, retry.value],
   async () => {
@@ -73,28 +58,20 @@ watch(
       elapsed.value += 1
     }, 1000)
     try {
-      while (!signal.aborted) {
-        const current = await getRecognition(
-          props.taskId,
-          AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        )
-        if (signal.aborted) return
-        task.value = current
-        if (!image.value && !imageError.value) {
-          try {
-            const blob = await recognitionImage(
-              props.taskId,
-              AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-            )
-            if (signal.aborted) return
-            image.value = URL.createObjectURL(blob)
-          } catch {
-            if (!signal.aborted) imageError.value = true
-          }
-        }
-        if (current.status === 'completed' || current.status === 'failed') break
-        await delay(signal)
-      }
+      await followTask(
+        props.taskId,
+        signal,
+        getRecognition,
+        (current) => {
+          task.value = current
+        },
+        (url) => {
+          image.value = url
+        },
+        () => {
+          imageError.value = true
+        },
+      )
     } catch (e) {
       if (!signal.aborted) error.value = e instanceof Error ? e.message : '暂时无法读取结果。'
     } finally {
@@ -124,7 +101,7 @@ onBeforeUnmount(stop)
         v-if="!stopped && (task.status === 'queued' || task.status === 'running')"
         class="muted recognition-wait"
       >
-        已等待 {{ elapsed }} 秒，约每秒查询一次；可以离开此页，在“我的”中继续查看，无需重复提交。
+        已等待 {{ elapsed }} 秒。离开后可在“我的”查看结果。
         <button class="text-button" @click="halt">停止等待</button>
       </p>
       <p v-if="stopped" class="muted" role="status">

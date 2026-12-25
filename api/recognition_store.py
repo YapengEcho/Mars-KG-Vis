@@ -163,11 +163,14 @@ class TaskStore:
 
     def list(self, owner, page, page_size, kind='classify'):
         with self.cursor() as cursor:
-            total = self.execute(cursor, 'SELECT COUNT(*) AS total FROM recognition_jobs WHERE owner_hash=? AND kind=?',
-                                 (owner, kind)).fetchone()['total']
             rows = self.execute(cursor, f'SELECT {TASK_FIELDS} FROM recognition_jobs WHERE owner_hash=? AND kind=? '
                                         f'ORDER BY {self.queue_order} DESC LIMIT ? OFFSET ?',
                                 (owner, kind, page_size, (page - 1) * page_size)).fetchall()
+            if page == 1 and len(rows) < page_size:
+                total = len(rows)
+            else:
+                total = self.execute(cursor, 'SELECT COUNT(*) AS total FROM recognition_jobs '
+                                     'WHERE owner_hash=? AND kind=?', (owner, kind)).fetchone()['total']
             return dict(items=[self.public(r) for r in rows],total=total,page=page,pageSize=page_size)
 
     def image(self, owner, task_id):

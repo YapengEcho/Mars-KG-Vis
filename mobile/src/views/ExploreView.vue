@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowUpRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Crosshair,
@@ -36,6 +37,7 @@ const formatCount = new Intl.NumberFormat('zh-CN').format
 const overlapDegrees = 1.5
 /** A coordinate within this distance is treated as "at" the nearest record. */
 const coordinateMatchKm = 500
+const catalogPanel = ref<HTMLElement>()
 const route = useRoute()
 const router = useRouter()
 const query = ref(typeof route.query.q === 'string' ? route.query.q : '')
@@ -96,6 +98,30 @@ const pageCount = computed(() => Math.max(1, Math.ceil(matches.value.length / pa
 const page = computed(() => Math.min(requestedPage.value, pageCount.value - 1))
 const pageStart = computed(() => page.value * pageSize)
 const visible = computed(() => matches.value.slice(pageStart.value, pageStart.value + pageSize))
+const pageInput = ref('1')
+const pageError = ref('')
+const exactMatch = computed(() => findSlide(matches.value, query.value))
+function syncPage() {
+  pageInput.value = String(page.value + 1)
+  pageError.value = ''
+}
+watch([page, pageCount, query, type, cell], syncPage)
+function jumpToPage() {
+  const value = pageInput.value.trim()
+  if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > pageCount.value) {
+    pageError.value = `请输入 1 到 ${pageCount.value} 之间的整数页码`
+    return
+  }
+  requestedPage.value = Number(value) - 1
+  syncPage()
+}
+async function browseAroundMatch() {
+  const slide = exactMatch.value
+  if (!slide) return
+  query.value = ''
+  await nextTick()
+  applyFocus(slide)
+}
 const basemapNote = computed(
   () =>
     ({
@@ -171,7 +197,7 @@ onMounted(() => {
     cell.value === null &&
     atlas.state.catalog.records[0]
   )
-    globe.value?.focusPoint(atlas.state.catalog.records[0].id)
+    globe.value?.focusPoint(atlas.state.catalog.records[0].id, false)
 })
 watch(
   () => route.query.ctx,
@@ -248,6 +274,12 @@ function toggleLayers() {
 }
 function toggleCoordinates() {
   coordinateOpen.value = !coordinateOpen.value
+  const view = globe.value?.getView()
+  if (coordinateOpen.value && view) {
+    longitudeInput.value = view.longitude.toFixed(5)
+    latitudeInput.value = view.latitude.toFixed(5)
+    clearCoordinateNote()
+  }
   layersOpen.value = false
 }
 async function shareView() {
@@ -297,6 +329,7 @@ function locateCoordinate() {
     return
   }
   coordinateNote.value = ''
+  coordinateOpen.value = false
   const near = nearestSlide(matches.value, longitude, latitude)
   globe.value?.focusCoordinate(longitude, latitude)
   if (!near || near.distanceKm > coordinateMatchKm) {
@@ -343,6 +376,7 @@ function locateCoordinate() {
             :key="scale.id"
             type="button"
             :aria-pressed="currentScale === scale.id"
+            @pointerdown="globe?.warmScale(scale.id)"
             @click="globe?.selectScale(scale.id)"
           >
             {{ scale.label }}
@@ -362,7 +396,7 @@ function locateCoordinate() {
         @imagery="showImageryState"
         @scale="currentScale = $event"
       />
-      <div class="globe-tools">
+      <div class="globe-tools" role="group" aria-label="火星球工具">
         <button class="icon-button" aria-label="放大火星球" @click="globe?.zoomIn()">
           <Plus :size="20" /></button
         ><button class="icon-button" aria-label="缩小火星球" @click="globe?.zoomOut()">
@@ -463,11 +497,23 @@ function locateCoordinate() {
           >
         </template>
       </div>
+      <button
+        class="catalog-jump"
+        aria-label="向下查看滑坡目录"
+        @click="catalogPanel?.scrollIntoView({ block: 'start' })"
+      >
+        <ChevronDown :size="23" />
+      </button>
     </div>
-    <section class="catalog-panel" aria-labelledby="explore-catalog-title">
+    <section ref="catalogPanel" class="catalog-panel" aria-labelledby="explore-catalog-title">
       <div class="catalog-toolbar">
         <div class="catalog-heading">
           <h2 id="explore-catalog-title">滑坡目录</h2>
+          <RouterLink
+            class="catalog-atlas-link mobile-stats"
+            :to="{ path: '/statistics', query: filters }"
+            >目录统计</RouterLink
+          >
           <RouterLink class="catalog-atlas-link" to="/atlas">
             典型案例 <ArrowUpRight :size="15" aria-hidden="true" />
           </RouterLink>
@@ -479,6 +525,7 @@ function locateCoordinate() {
             aria-label="搜索滑坡编号、名称或说明"
             placeholder="搜索滑坡编号或名称"
             inputmode="search"
+            @keydown.enter.prevent="!$event.isComposing && browseAroundMatch()"
             @keydown.esc="query = ''"
           />
           <button
@@ -491,6 +538,9 @@ function locateCoordinate() {
             <X :size="15" />
           </button>
         </div>
+        <button v-if="exactMatch" type="button" class="browse-around" @click="browseAroundMatch">
+          查看{{ exactMatch.name }}所在页及相邻编号 <ChevronRight :size="16" />
+        </button>
         <div class="catalog-filters" role="group" aria-label="类型筛选">
           <button type="button" :aria-pressed="!type" @click="toggleType('')">全部</button>
           <button
@@ -570,31 +620,50 @@ function locateCoordinate() {
       </div>
       <div v-if="visible.length" class="catalog-pagination">
         <span role="status">
-          {{ formatCount(pageStart + 1) }}–{{ formatCount(pageStart + visible.length) }} /
-          {{ formatCount(matches.length) }} 条
+          {{ formatCount(pageStart + 1)
+          }}<template v-if="visible.length > 1"
+            >–{{ formatCount(pageStart + visible.length) }}</template
+          >
+          / {{ formatCount(matches.length) }} 条
         </span>
-        <button
-          v-if="pageCount > 1"
-          class="icon-button"
-          type="button"
-          aria-label="上一页"
-          aria-controls="explore-catalog-list"
-          :disabled="page === 0"
-          @click="turnPage(-1)"
-        >
-          <ChevronLeft :size="18" />
-        </button>
-        <button
-          v-if="pageCount > 1"
-          class="icon-button"
-          type="button"
-          aria-label="下一页"
-          aria-controls="explore-catalog-list"
-          :disabled="page + 1 === pageCount"
-          @click="turnPage(1)"
-        >
-          <ChevronRight :size="18" />
-        </button>
+        <div v-if="pageCount > 1" class="page-controls">
+          <button
+            class="icon-button"
+            type="button"
+            aria-label="上一页"
+            aria-controls="explore-catalog-list"
+            :disabled="page === 0"
+            @click="turnPage(-1)"
+          >
+            <ChevronLeft :size="18" />
+          </button>
+          <form class="page-jump" @submit.prevent="jumpToPage">
+            <input
+              v-model="pageInput"
+              aria-label="跳转页码"
+              :aria-invalid="!!pageError"
+              inputmode="numeric"
+              enterkeyhint="go"
+              autocomplete="off"
+              @focus="($event.target as HTMLInputElement).select()"
+              @input="pageError = ''"
+              @keydown.esc="syncPage"
+            />
+            <span>/ {{ pageCount }} 页</span>
+            <button type="submit" aria-controls="explore-catalog-list">跳转</button>
+          </form>
+          <button
+            class="icon-button"
+            type="button"
+            aria-label="下一页"
+            aria-controls="explore-catalog-list"
+            :disabled="page + 1 === pageCount"
+            @click="turnPage(1)"
+          >
+            <ChevronRight :size="18" />
+          </button>
+        </div>
+        <p v-if="pageError" role="alert" class="page-error">{{ pageError }}</p>
       </div>
     </section>
   </section>
@@ -745,12 +814,143 @@ function locateCoordinate() {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-@media (max-width: 620px) {
-  .has-ctx :deep(.globe-coordinate) {
-    top: 56px;
-    bottom: auto;
-    left: 0;
-    right: auto;
+@media (max-width: 899px) {
+  .globe-stage {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    min-width: 0;
+    overflow: visible;
+  }
+  .globe-topline,
+  .globe-tools,
+  .globe-footer,
+  .layer-panel,
+  .share-view-fallback,
+  .share-view-notice,
+  .coordinate-panel {
+    position: static;
+    transform: none;
+  }
+  .globe-topline {
+    align-items: center;
+    gap: 8px;
+  }
+  .globe-topline > span {
+    flex: none;
+    background: none;
+    color: var(--text-secondary);
+    padding: 0;
+  }
+  .scale-switch {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+  }
+  .scale-switch button {
+    min-height: 44px;
+    padding: 0;
+    font-size: 14px;
+    position: relative;
+  }
+  .scale-switch button[aria-pressed='true'] {
+    background: none;
+    color: var(--accent);
+  }
+  .scale-switch button[aria-pressed='true']::after {
+    content: '';
+    position: absolute;
+    inset: auto 25% -1px;
+    height: 3px;
+    border-radius: 3px;
+    background: currentColor;
+  }
+  .globe-stage > .mars-globe {
+    height: auto;
+    min-height: 0;
+    aspect-ratio: 1;
+    max-height: clamp(235px, 46svh, 460px);
+    overflow: visible;
+  }
+  /* Keep the scale at its computed pixel width, in the row below the canvas. */
+  .globe-stage :deep(.globe-scale-bar) {
+    inset: 100% 0 auto auto;
+    padding: 0;
+    background: none;
+    color: var(--text-secondary);
+  }
+  .globe-stage :deep(.globe-coordinate) {
+    font-size: clamp(10px, 3vw, 12px);
+    line-height: 20px;
+    white-space: nowrap;
+    inset: 100% auto auto 0;
+    padding: 0;
+    background: none;
+    color: var(--text);
+  }
+  .globe-footer,
+  .globe-footer.shows-ctx {
+    order: 1;
+    width: 100%;
+    min-height: 24px;
+    max-width: none;
+    padding: 0 98px 0 0;
+    gap: 3px 9px;
+    align-content: flex-start;
+    align-items: center;
+    background: none;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  .globe-stage:has(.pin-return) .globe-footer {
+    margin-top: 61px;
+    padding-right: 0;
+  }
+  .globe-stage:has(.globe-coordinate):not(:has(.pin-return)) .globe-footer {
+    margin-top: 23px;
+    padding-right: 0;
+    min-height: 18px;
+  }
+  .globe-tools {
+    order: 2;
+    flex-direction: row;
+    justify-content: space-evenly;
+    align-self: center;
+    width: min(100%, 460px);
+    margin-top: 8px;
+    padding: 2px 0;
+    border-radius: 14px;
+  }
+  .globe-tools .icon-button {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    border: none;
+  }
+  .globe-tools .icon-button[aria-expanded='true'] {
+    color: var(--accent);
+    background: var(--surface-raised, #30251d);
+  }
+  .layer-panel,
+  .share-view-fallback,
+  .share-view-notice,
+  .coordinate-panel {
+    order: 3;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    margin-top: 8px;
+  }
+  .layer-panel {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-around;
   }
 }
 .explore-actions {
@@ -957,13 +1157,58 @@ function locateCoordinate() {
   min-height: 44px;
   color: var(--accent-hover);
 }
+.page-controls {
+  display: flex;
+  align-items: center;
+}
+.browse-around,
+.page-jump {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.browse-around,
+.page-jump button {
+  justify-content: center;
+  min-height: 44px;
+  color: var(--accent-hover);
+  padding: 0 6px;
+}
+.page-jump input {
+  width: 54px;
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px;
+  text-align: center;
+}
+.page-jump input:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.page-jump span {
+  color: var(--muted);
+}
+.page-error {
+  width: 100%;
+  color: var(--accent-hover);
+  font-size: 13px;
+  text-align: center;
+}
 .catalog-pagination {
-  gap: var(--space-2xs);
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
   min-height: 56px;
-  padding-inline: var(--space-md) var(--space-xs);
+  padding: 6px;
 }
 .catalog-pagination > span {
-  margin-inline-end: auto;
+  flex: 1 0 max-content;
+  white-space: nowrap;
+  text-align: center;
   color: var(--muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -976,6 +1221,48 @@ function locateCoordinate() {
 @media (min-width: 900px) {
   .catalog-panel {
     margin-block-start: 0;
+  }
+}
+.catalog-jump,
+.catalog-atlas-link.mobile-stats {
+  display: none;
+}
+@media (max-width: 600px) {
+  .explore-view {
+    padding-top: 0;
+  }
+  .explore-heading {
+    display: none;
+  }
+  .catalog-atlas-link.mobile-stats {
+    display: flex;
+    margin-left: auto;
+  }
+  .globe-stage {
+    /* Reserve the app header and fixed navigation, including the gesture inset. */
+    min-height: calc(100dvh - 64px - 72px - var(--safe-bottom));
+  }
+  .globe-stage > .mars-globe {
+    margin-block: auto;
+    width: 100%;
+    height: clamp(190px, calc(100dvh - 349px - var(--safe-bottom)), 102vw);
+    max-height: none;
+  }
+  .globe-stage:has(.pin-return) > .mars-globe {
+    height: clamp(180px, calc(100dvh - 387px - var(--safe-bottom)), 102vw);
+  }
+  .catalog-jump {
+    display: grid;
+    place-items: center;
+    order: 4;
+    width: 100%;
+    min-height: 44px;
+    color: var(--muted);
+  }
+}
+@media (max-width: 360px) {
+  .catalog-filters .filter-dot {
+    display: none;
   }
 }
 </style>

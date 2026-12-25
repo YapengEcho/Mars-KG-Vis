@@ -23,17 +23,26 @@ const MAX_PIXELS = 2048 * 2048
 let active = true
 let sampleRequest: AbortController | undefined
 const exampleRequest = new AbortController()
+let connection = 0
+function offline() {
+  connection++
+  service.value = 'offline'
+}
 async function connect() {
+  if (!navigator.onLine) return offline()
+  const attempt = ++connection
   service.value = 'checking'
   try {
     const cap = await fetchCapabilities()
-    if (!active) return
+    if (!active || attempt !== connection) return
     service.value = cap?.detection.available ? 'ready' : cap ? 'closed' : 'offline'
   } catch {
-    if (active) service.value = 'offline'
+    if (active && attempt === connection) service.value = 'offline'
   }
 }
 onMounted(() => {
+  window.addEventListener('online', connect)
+  window.addEventListener('offline', offline)
   void connect()
   void fetchDetectionExample(AbortSignal.any([exampleRequest.signal, AbortSignal.timeout(8000)]))
     .then((sample) => {
@@ -54,12 +63,16 @@ function choose(selected: File) {
     message.value = '请选择 PNG 或 JPEG 图片。'
     return
   }
+  if (!selected.size) {
+    message.value = '图片为空，请重新选择。'
+    return
+  }
   if (selected.size > 8 * 1024 * 1024) {
     message.value = '请选择不超过 8 MB 的图片。'
     return
   }
   file.value = selected
-  imageValid.value = true
+  imageValid.value = false
   preview.value = URL.createObjectURL(selected)
   dimensions.value = null
   const image = new Image()
@@ -67,6 +80,7 @@ function choose(selected: File) {
     if (file.value !== selected) return
     const width = image.naturalWidth
     const height = image.naturalHeight
+    imageValid.value = width > 0 && height > 0
     dimensions.value = { width, height }
     if (width * height > MAX_PIXELS || Math.max(width, height) > MAX_SIDE) {
       imageValid.value = false
@@ -128,6 +142,8 @@ async function submit() {
   }
 }
 onBeforeUnmount(() => {
+  window.removeEventListener('online', connect)
+  window.removeEventListener('offline', offline)
   active = false
   exampleRequest.abort()
   sampleRequest?.abort()

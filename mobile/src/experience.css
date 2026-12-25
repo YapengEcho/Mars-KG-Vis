@@ -73,19 +73,11 @@ button,
   font-weight: 400;
 }
 .brand-mark {
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--accent);
+  width: 34px;
+  height: 34px;
+  background: center / contain no-repeat url('/favicon.svg');
   border-radius: 0;
-  background: none;
   box-shadow: none;
-  transform: rotate(45deg);
-}
-.brand-mark::after {
-  content: '';
-  position: absolute;
-  inset: 5px;
-  border: 1px solid var(--accent);
 }
 .header-recognize {
   display: flex;
@@ -892,11 +884,8 @@ h3 {
     gap: var(--space-sm);
   }
   .brand-mark {
-    width: 16px;
-    height: 16px;
-  }
-  .brand-mark::after {
-    inset: 4px;
+    width: 30px;
+    height: 30px;
   }
   .header-recognize {
     font-size: 14px;
